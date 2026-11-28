@@ -122,7 +122,7 @@ def sources(n, sr=SR, **kw):
         cym = biquad(onepole_hp(cym, 1000 / (2 * np.pi * p["cym_hp"]), sr), "bp", *p["cym_bp"], sr=sr)
         if len(_SRC) > 8:
             _SRC.clear()
-        _SRC[key] = (hat, cym, o[4])
+        _SRC[key] = (hat, cym, biquad(biquad(o[4], "lp", 18000.0, 0.7071, sr), "lp", 18000.0, 0.7071, sr))
     return _SRC[key]
 
 
@@ -189,9 +189,27 @@ def kick(p, n=SR // 2, sr=SR):
     return finish(parts, lambda g, q: g[1] * q[1] + body_mix * g[2] * q[2], drive, thump_mix, 1.0, sr=sr)
 
 
+def hz_to_tau_ms(hz):
+    return 1000.0 / (2 * np.pi * hz)
+
+
+def snare(p, n=SR // 2, sr=SR):
+    (hz, tone_tau, shape_hz, noise_tau, attack_ms, hp1_hz, hp2_hz, thump_cap_ms, edge_lp_hz,
+     tone_mix, vca_g, drive, thump_mix, rise) = p
+    pul = pulse(n, sr)
+    thump = onepole_hp(onepole_lp(edge_level(pul, rise), edge_lp_hz, sr), thump_cap_ms, sr)
+    tone = resonator(onepole_lp(pul, shape_hz, sr), hz, tone_tau, sr)
+    env = np.float32(np.exp(-1 / (noise_tau * 1e-3 * sr))) ** np.arange(n, dtype=np.float64)
+    a = onepole_lp(env, 1000 / (2 * np.pi * attack_ms), sr)
+    vca = np.tanh(vca_g * a) / np.tanh(vca_g)
+    nz = onepole_hp(onepole_hp(sources(n, sr)[2], hz_to_tau_ms(hp1_hz), sr), hz_to_tau_ms(hp2_hz), sr) * vca
+    return finish([thump, tone, nz], lambda g, q: tone_mix * g[1] * q[1] + g[2] * q[2], drive, thump_mix, 1.0, sr=sr)
+
+
 # The constants in Voices.cpp, in each mirror's parameter order. Keep in sync when porting a fit.
 SHIPPED = {
     "bd": [50.372, 18.646, 0.6506, -0.19236, 368.48, 35.252, 5845.6, 3.5923, 288.71, 4.9952, -0.40993, 1.1047, 8.0571],
+    "sd": [244.58, 9.339, 415.57, 26.141, 2.8118, 27.366, 1278.2, 16.308, 181.47, 1.6728, 0.39529, 0.10345, 0.20423, 1.7121],
 }
 
 # ---------------------------------------------------------------- mirrors checked by mirror_check.py
@@ -200,6 +218,7 @@ MIRRORS = {
     "sources_hat": lambda: sources(SR // 2)[0],
     "sources_cym": lambda: sources(SR // 2)[1],
     "bd": lambda: kick(SHIPPED["bd"]),
+    "sd": lambda: snare(SHIPPED["sd"]),
 }
 
 # ---------------------------------------------------------------- fitting
@@ -317,7 +336,12 @@ BOUNDS = {  # voice -> [(lo, hi), ...] per parameter; the start value must lie i
     "bd": [(48.45, 52.49), (5, 60), (0.1, 4), (-1.5, 1.5), (5, 400), (0.2, 60), (300, 18000), (0.5, 4),
            (150, 400), (1, 60), (-1, 1), (0, 4), (0.5, 20)],
 }
+BOUNDS["sd"] = [  # tone Hz (238-258), tone tau, shape LP Hz, noise tau, attack ms, HP1 Hz, HP2 Hz,
+    # thump cap ms, edge LP Hz, tone mix, VCA g, drive, thump mix, rise
+    (238, 258), (2, 40), (20, 3000), (3, 60), (0.05, 3), (10, 4000), (300, 10000), (0.2, 60),
+    (20, 18000), (-3, 3), (0.1, 5), (0.1, 4), (-1.5, 1.5), (0.5, 4)]
 VOICES["bd"] = (kick, SHIPPED["bd"], lambda x: loss("bd", x)[0])
+VOICES["sd"] = (snare, SHIPPED["sd"], lambda x: loss("sd", x)[0])
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or list(VOICES):

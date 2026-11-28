@@ -66,7 +66,9 @@ struct SourceParams {
     float cymMix[5] = { 1, 1, 1, 1, 0.303f };            // the same bus -> IC5b input
 };
 
-struct SourceFrame { float hat, cym, noise; }; // IC5a out, IC5b out, raw noise (+-1)
+// noise: the register's output low-passed at 18 kHz (4th order), so voices that use it raw (SD, CP)
+// get the same audible noise at every sample rate (unfiltered, 192 kHz would add 22-40 kHz energy).
+struct SourceFrame { float hat, cym, noise; }; // IC5a out, IC5b out, noise
 
 // One instance feeds every voice that uses the source; call next() once per sample.
 class Sources {
@@ -79,7 +81,7 @@ private:
     SourceParams params;
     SquareOsc osc[4];
     NoiseSource noise;
-    Biquad hatBp, cymBp;
+    Biquad hatBp, cymBp, noiseLp1, noiseLp2;
     OnePoleHP hatHp, cymHp;
 };
 

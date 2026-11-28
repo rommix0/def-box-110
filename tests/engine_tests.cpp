@@ -361,6 +361,20 @@ TEST(test_bd_thump_is_part0)
 
 TEST(test_bd_retrigger) { checkRetrigger<Kick>("bd"); }
 
+TEST(test_sd_spec)
+{
+    Snare v;
+    const auto x = renderHit(v, 44100, 22050);
+    const double f = peakHz(x, 44100, 150, 400), d = envDecayMs(x, 44100), t = onsetToPeakMs(x, 44100);
+    std::printf("     sd: tone %.1f Hz (ref 245.6), smoothed decay %.1f ms (ref 47), onset-to-peak %.1f ms (ref 2.5)\n", f, d, t);
+    CHECK(f >= 238 && f <= 258, "tone 238-258 Hz");
+    CHECK(d >= 38 && d <= 56, "smoothed -20 dB decay 38-56 ms");
+    CHECK(t >= 1.5 && t <= 3.5, "onset-to-peak 1.5-3.5 ms");
+}
+
+TEST(test_sd_rates) { checkRates<Snare>("sd", 0.5); }
+TEST(test_sd_retrigger) { checkRetrigger<Snare>("sd"); }
+
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)
 TEST(test_render_wavs)
 {
@@ -376,6 +390,7 @@ TEST(test_render_wavs)
         writeWav16(dir / "sources_cym.wav", fullScale(cym), sr);
     }
     { Kick v; writeWav16(dir / "bd.wav", fullScale(renderHit(v, sr, sr / 2)), sr); }
+    { Snare v; writeWav16(dir / "sd.wav", fullScale(renderHit(v, sr, sr / 2)), sr); }
     CHECK(std::filesystem::exists(dir / "sources_cym.wav"), "renders written");
 }
 

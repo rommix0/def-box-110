@@ -25,6 +25,16 @@ constexpr double hz = 50.372, tauMs = 18.646, shapeHz = 368.48, thumpCapMs = 35.
                  bodyHz = 288.71, bodyTauMs = 4.9952, sweep = 1.1047, sweepMs = 8.0571;
 constexpr float drive = 0.6506f, thumpMix = -0.19236f, rise = 3.5923f, bodyMix = -0.40993f;
 }
+
+namespace snare {
+// Circuit start: tone 248 Hz; noise envelope R105 15k x C52 1uF = 15 ms; noise high-passes C32/C33
+// (~1 kHz) and C37 6.8nF / R85 5.6k (4.2 kHz); swing VCA tanh(g e) / tanh(g). Fitted (loss 22.5):
+// tone 246 Hz (rec 246), centroid 8.3 kHz (8.8), smoothed -20 dB 47.6 ms (47.1), -40 dB 111 ms (134),
+// onset-to-peak 2.2 ms (2.5), band distance 6.1 dB.
+constexpr double hz = 244.58, toneTauMs = 9.339, shapeHz = 415.57, noiseTauMs = 26.141, attackMs = 2.8118,
+                 hp1Hz = 27.366, hp2Hz = 1278.2, thumpCapMs = 16.308, edgeLpHz = 181.47;
+constexpr float toneMix = 1.6728f, vcaG = 0.39529f, drive = 0.10345f, thumpMix = 0.20423f, rise = 1.7121f;
+}
 }
 
 int pulseSamples(double sr) { return (int)std::lround(kPulseMs * 0.001 * sr); }
@@ -90,20 +100,57 @@ void Kick::prepare(double sr)
 VoiceBase::Parts Kick::parts(const SourceFrame&)
 {
     const float p = pulse();
-    if (p > 0.0f) edgeLevel = -1.0f;                      // line pulled low
-    else if (wasHigh) edgeLevel = kick::rise - 1.0f;      // released: the rising edge, weighted
-    wasHigh = p > 0.0f;
+    const float e = edge.process(p, kick::rise);
     if (sweep > 1e-6) { ring.a1 = 2.0 * ringR * std::cos(ringW * (1.0 + sweep)); sweep *= sweepK; }
     const float s = shape.process(p);
-    return { thumpCap.process(edgeLp.process(edgeLevel)), ring.process(s), body.process(s), 0.0f, 0.0f };
+    return { thumpCap.process(edgeLp.process(e)), ring.process(s), body.process(s), 0.0f, 0.0f };
 }
 
 float Kick::core(const Parts& p) const { return partGain[1] * p[1] + kick::bodyMix * partGain[2] * p[2]; }
 
 void Kick::reset()
 {
-    pulseLeft = 0; edgeLevel = 0; wasHigh = false; sweep = 0;
+    pulseLeft = 0; sweep = 0; edge.reset();
     shape.reset(); edgeLp.reset(); thumpCap.reset(); ring.reset(); body.reset();
+}
+
+// Snare -------------------------------------------------------------------------------------------
+namespace {
+double hzToTauMs(double hz) { return 1000.0 / (2.0 * 3.14159265358979323846 * hz); }
+}
+
+void Snare::prepare(double sr)
+{
+    pulseLen = pulseSamples(sr);
+    level = kLevel; drive = snare::drive; thumpMix = snare::thumpMix; coreSign = 1.0f;
+    shape.set(sr, snare::shapeHz);
+    edgeLp.set(sr, snare::edgeLpHz);
+    attack.set(sr, 1000.0 / (2.0 * 3.14159265358979323846 * snare::attackMs));
+    thumpCap.set(sr, snare::thumpCapMs);
+    hp1.set(sr, hzToTauMs(snare::hp1Hz));
+    hp2.set(sr, hzToTauMs(snare::hp2Hz));
+    tone.set(sr, snare::hz, snare::toneTauMs);
+    envK = (float)std::exp(-1.0 / (snare::noiseTauMs * 0.001 * sr));
+    calibrate(*this, sr);
+}
+
+VoiceBase::Parts Snare::parts(const SourceFrame& f)
+{
+    const float p = pulse();
+    const float e = edge.process(p, snare::rise);
+    const float a = attack.process(env);
+    env *= envK;
+    const float vca = std::tanh(snare::vcaG * a) / std::tanh(snare::vcaG);
+    const float n = hp2.process(hp1.process(f.noise)) * vca;
+    return { thumpCap.process(edgeLp.process(e)), tone.process(shape.process(p)), n, 0.0f, 0.0f };
+}
+
+float Snare::core(const Parts& p) const { return snare::toneMix * partGain[1] * p[1] + partGain[2] * p[2]; }
+
+void Snare::reset()
+{
+    pulseLeft = 0; env = 0; edge.reset();
+    shape.reset(); edgeLp.reset(); attack.reset(); thumpCap.reset(); hp1.reset(); hp2.reset(); tone.reset();
 }
 
 } // namespace defbox

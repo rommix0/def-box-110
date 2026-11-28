@@ -77,6 +77,8 @@ void Sources::prepare(double sr, const SourceParams& p)
     noise.prepare(sr, p.noiseHz);
     hatBp.bandpass(sr, p.hatBpHz, p.hatBpQ);
     cymBp.bandpass(sr, p.cymBpHz, p.cymBpQ);
+    noiseLp1.lowpass(sr, 18000.0, 0.7071);
+    noiseLp2.lowpass(sr, 18000.0, 0.7071);
     hatHp.set(sr, 1000.0 / (2.0 * kPi * p.hatHpHz));
     cymHp.set(sr, 1000.0 / (2.0 * kPi * p.cymHpHz));
     reset();
@@ -86,7 +88,7 @@ void Sources::reset()
 {
     for (auto& o : osc) o.reset();
     noise.reset();
-    hatBp.reset(); cymBp.reset(); hatHp.reset(); cymHp.reset();
+    hatBp.reset(); cymBp.reset(); hatHp.reset(); cymHp.reset(); noiseLp1.reset(); noiseLp2.reset();
 }
 
 SourceFrame Sources::next()
@@ -96,7 +98,7 @@ SourceFrame Sources::next()
     o[4] = noise.next();
     float h = 0, c = 0;
     for (int i = 0; i < 5; ++i) { h += params.hatMix[i] * o[i]; c += params.cymMix[i] * o[i]; }
-    return { hatBp.process(hatHp.process(h)), cymBp.process(cymHp.process(c)), o[4] };
+    return { hatBp.process(hatHp.process(h)), cymBp.process(cymHp.process(c)), noiseLp2.process(noiseLp1.process(o[4])) };
 }
 
 } // namespace defbox
