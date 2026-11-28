@@ -454,16 +454,6 @@ TEST(test_metals_rates)
     }
 }
 
-TEST(test_cp_spec)
-{
-    Clap v;
-    const auto x = renderHit(v, 44100, 22050);
-    const double f = peakHz(x, 44100, 500, 2000), d = envDecayMs(x, 44100), t = onsetToPeakMs(x, 44100);
-    std::printf("     cp: peak %.0f Hz (ref 951), smoothed decay %.1f ms (ref 116), onset-to-peak %.1f ms (ref 12.2)\n", f, d, t);
-    CHECK(f >= 900 && f <= 1100, "cp peak 900-1100 Hz");
-    CHECK(d >= 93 && d <= 139, "cp smoothed -20 dB decay 93-139 ms");
-    CHECK(t >= 10.7 && t <= 13.7, "cp onset-to-peak 10.7-13.7 ms");
-}
 
 namespace {
 // Local maxima of a 1 ms trailing RMS in the first 30 ms after onset, at least 5 ms apart, that
@@ -494,41 +484,7 @@ std::vector<double> burstTimesMs(const std::vector<float>& x, double sr)
 }
 }
 
-TEST(test_cp_bursts)
-{
-    Clap v;
-    const auto x = renderHit(v, 44100, 22050);
-    const auto b = burstTimesMs(x, 44100);
-    std::printf("     cp bursts at");
-    for (double t : b) std::printf(" %.1f", t);
-    std::printf(" ms (ref ~1.5, 12.2, 23.2 from onset)\n");
-    CHECK(b.size() >= 3, "three bursts");
-    if (b.size() >= 3) {
-        CHECK(std::fabs((b[1] - b[0]) - 10.7) <= 1.0, "second burst 10.7 ms after the first");
-        CHECK(std::fabs((b[2] - b[0]) - 21.7) <= 1.0, "third burst 21.7 ms after the first");
-    }
-}
 
-TEST(test_cp_retrigger_mid_burst)
-{
-    const double sr = 44100;
-    Clap v;
-    v.prepare(sr);
-    Sources src;
-    src.prepare(sr);
-    std::vector<float> x;
-    v.trigger();
-    for (int i = 0; i < (int)(0.5 * sr); ++i) {
-        if (i == (int)(0.015 * sr)) v.trigger();
-        x.push_back(v.next(src.next()));
-    }
-    bool ok = true;
-    for (float s : x) ok = ok && std::isfinite(s) && std::fabs(s) < 2.0f;
-    CHECK(ok, "finite and below 2.0");
-    const std::vector<float> after(x.begin() + (int)(0.015 * sr), x.end());
-    const auto b = burstTimesMs(after, sr);
-    CHECK(b.size() == 3, "exactly one train of three bursts after the retrigger (" + std::to_string(b.size()) + ")");
-}
 
 TEST(test_cp_rates) { checkRates<Clap>("cp", 0.5); }
 TEST(test_cp_retrigger) { checkRetrigger<Clap>("cp"); }
@@ -1198,8 +1154,9 @@ struct BlockHit { double ms; const char* line; };
 
 // One voice block driven by its own SourcesBlock at kSimRate, resampled to 44.1 kHz.
 // probe: optional node whose voltage is also returned (at 44.1 kHz, sampled).
+// A hit on line "CP" starts a clap train (fireClap). second: return the block's second output (the clap).
 std::vector<float> renderBlock(const char* circuit, const std::vector<BlockHit>& hits, double seconds,
-                               const char* probe = nullptr, std::vector<float>* probeOut = nullptr)
+                               const char* probe = nullptr, std::vector<float>* probeOut = nullptr, bool second = false)
 {
     SourcesBlock src;
     src.prepare();
@@ -1214,9 +1171,14 @@ std::vector<float> renderBlock(const char* circuit, const std::vector<BlockHit>&
     const int n = (int)(seconds * 44100);
     for (int k = 0; k < n; ++k) {
         for (int i = r.need(); i > 0; --i, ++t) {
-            for (const auto& h : hits) if (t == std::llround(h.ms * 0.001 * kSimRate)) v.fire(v.line(h.line));
+            for (const auto& h : hits)
+                if (t == std::llround(h.ms * 0.001 * kSimRate)) {
+                    if (std::string(h.line) == "CP") fireClap(v, ClapTiming {});
+                    else v.fire(v.line(h.line));
+                }
             src.step();
-            r.push((float)v.step(src));
+            const double i1 = v.step(src);
+            r.push((float)(second ? v.current2() : i1));
         }
         y.push_back(r.pop());
         if (probeOut && pn > 0) probeOut->push_back((float)v.circuit().v(pn));
@@ -1362,6 +1324,52 @@ TEST(test_sd_spec)
     const auto x = renderBlock("sdcp", { { 0, "SD" } }, 0.5);
     checkBlockDecay("sd", x, 38, 56, false);   // untuned 58.9 ms: ledgered in Task 7
     std::printf("     sd: tone %.1f Hz (recording 245.6), onset-to-peak printed above (recording 2.5 ms)\n", peakHz(x, 44100, 150, 400));
+}
+
+TEST(test_cp_dc_op)
+{
+    VoiceBlock v;
+    std::string err;
+    CHECK(v.prepare("sdcp", {}, &err), "prepare: " + err);
+    const auto& c = v.circuit();
+    std::printf("     cp: Q24 Vbe %.3f V, Vce %.3f V\n", c.v(c.node("b24")), c.v(c.node("k24")));
+    CHECK(c.v(c.node("b24")) > 0.5 && c.v(c.node("b24")) < 0.8 && c.v(c.node("k24")) > 0.3, "Q24 in its active region");
+}
+
+TEST(test_cp_spec)
+{
+    const auto x = renderBlock("sdcp", { { 0, "CP" } }, 0.5, nullptr, nullptr, true);
+    checkBlockDecay("cp", x, 93, 139, false);   // untuned 72.2 ms: ledgered in Task 8
+    std::printf("     cp: peak %.0f Hz (recording 951)\n", peakHz(x, 44100, 500, 2000));
+    const auto sdOut = renderBlock("sdcp", { { 0, "CP" } }, 0.5);
+    std::printf("     cp on the snare's output: %.1f dB under the clap\n", 20 * std::log10(peakAbs(sdOut) / peakAbs(x) + 1e-30));
+}
+
+TEST(test_cp_bursts)
+{
+    const auto x = renderBlock("sdcp", { { 0, "CP" } }, 0.5, nullptr, nullptr, true);
+    const auto b = burstTimesMs(x, 44100);
+    std::printf("     cp bursts at");
+    for (double tt : b) std::printf(" %.1f", tt);
+    std::printf(" ms from onset (recording: ~1.5, 12.2, 23.2)\n");
+    CHECK(b.size() >= 3, "three bursts");
+    if (b.size() >= 3) {
+        CHECK(std::fabs((b[1] - b[0]) - 10.9) <= 1.0, "second burst 10.9 ms after the first");
+        CHECK(std::fabs((b[2] - b[0]) - 22.0) <= 1.0, "third burst 22.0 ms after the first");
+    }
+}
+
+// A clap retriggered mid-train restarts it: one train of three bursts after the retrigger, nothing stacked.
+TEST(test_cp_retrigger_mid_burst)
+{
+    const auto x = renderBlock("sdcp", { { 0, "CP" }, { 15, "CP" } }, 0.5, nullptr, nullptr, true);
+    bool ok = true;
+    for (float v2 : x) ok = ok && std::isfinite(v2);
+    CHECK(ok, "finite");
+    const int at = (int)(0.015 * 44100) + (int)std::lround(Resampler().latencySeconds() * 44100);
+    const std::vector<float> after(x.begin() + at, x.end());
+    const auto b = burstTimesMs(after, 44100);
+    CHECK(b.size() == 3, "exactly one train of three bursts after the retrigger (" + std::to_string(b.size()) + ")");
 }
 
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)

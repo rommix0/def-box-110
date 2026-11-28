@@ -92,7 +92,21 @@ void VoiceBlock::fire(int ln, double delayMs)
     pend[nPend++] = { ln, start, start + std::max(1LL, std::llround(pulseMs * 0.001 * kSimRate)) };
 }
 
-void VoiceBlock::cancel() { nPend = 0; }
+void VoiceBlock::cancel(int ln)
+{
+    int keep = 0;
+    for (int i = 0; i < nPend; ++i) if (pend[i].line != ln || pend[i].start <= t) pend[keep++] = pend[i];
+    nPend = keep;
+}
+
+void fireClap(VoiceBlock& v, const ClapTiming& t)
+{
+    const int cpi = v.line("CPI"), cpii = v.line("CPII");
+    v.cancel(cpi);
+    v.cancel(cpii);
+    for (double ms : t.cpiMs) v.fire(cpi, ms);
+    v.fire(cpii, t.cpiiMs);
+}
 
 void VoiceBlock::setPulseMs(double ms) { pulseMs = std::clamp(ms, 0.5, 10.0); }
 

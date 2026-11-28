@@ -61,7 +61,7 @@ public:
     void reset();                            // lines idle, no pending pulses, DC operating point
     int line(std::string_view name) const;   // TRIG element index, -1 if absent
     void fire(int line, double delayMs = 0); // schedules that line's pulse; up to 8 pending, the oldest dropped first
-    void cancel();                           // drops every pending pulse (lines go idle)
+    void cancel(int line);                   // drops that line's pending pulses (it goes idle)
     void setPulseMs(double ms);              // default 1.0, clamped to 0.5-10
     double step(const SourcesBlock& src);    // one kSimRate sample; returns the current into the bus, amps
     double current2() const { return i2; }   // the second output's current this sample (0 without one)
@@ -79,5 +79,12 @@ private:
     long long t = 0;
     double pulseMs = 1.0, gSense = 0, gSense2 = 0, i2 = 0; // 1 / RSENSE, 1 / RSENSE2
 };
+
+// The clap's CPU pulse train (the firmware isn't available; times from the recording). cpiiMs is a reading:
+// the drawing's "CP TRIG" sketch puts CPII with the last burst.
+struct ClapTiming { double cpiMs[3] = { 0.0, 10.9, 22.0 }; double cpiiMs = 22.0; };
+
+// Starts a clap on a block with CPI / CPII lines: a new clap cancels the old one's pending pulses.
+void fireClap(VoiceBlock& v, const ClapTiming& t);
 
 } // namespace defbox

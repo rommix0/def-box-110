@@ -3,8 +3,11 @@
 * Inputs: TRIG SD / CPI / CPII = the CPU's active-low lines (6 V idle); NOISE N = the register's Q18.
 * Outputs, each held near ground by its sense resistor (the block reports currents):
 *   "out"  (RSENSE)  = the drum bus: the snare's noise (C37 / R85), tone (C34 / R71) and trigger thump (R72 / C36).
+*   "out2" (RSENSE2) = the balance pot's wiper: the clap (Q24's collector through R121 / C59).
 VB2 b2 0 6
 TRIG SD sd 0 6
+TRIG CPI cpi 0 6
+TRIG CPII cpii 0 6
 NOISE N q18 0
 
 * Noise into Q12's base: IC3's Q18 through the R55 / R54 divider (which also feeds the clap on the board).
@@ -50,3 +53,42 @@ R71 o34 out 10k
 R72 sd o36 33k
 C36 o36 out 2.2n
 RSENSE out 0 100
+
+* Clap, bursts: each CPI pulse makes Q16 charge C48 (check point 10; R108 discharges it fast) through R110;
+* R111 into node p, which reaches Q12 through D14.
+R102 cpi bq16 100k
+R109 bq16 b2 33k
+Q16 cq16 bq16 b2 PNP
+R110 cq16 e10 220
+C48 e10 0 0.47u
+R108 e10 0 10k
+R111 e10 p 33k
+D14 p k12
+
+* Clap, tail: the CPII pulse makes Q15 charge C49 (check point 11) through R107, R112 into node p; and C50
+* (check point 12) through D16, which reaches Q12 through R113, node q (C51) and D15.
+R103 cpii bq15 68k
+R104 bq15 b2 33k
+Q15 cq15 bq15 b2 PNP
+R107 cq15 e11c 220
+C49 e11c 0 1u
+R112 e11c p 33k
+D16 cq15 e12
+C50 e12 0 2.2u
+R113 e12 q 68k
+C51 q 0 22n
+D15 q k12
+
+* Band-pass around Q24 (C61 / C63 / R127, the same topology as IC5's), fed from node p through R115 and from
+* node q through R114; out through R121 / C59.
+R115 p r 33k
+R114 q r 68k
+R128 r 0 33k
+C61 r k24 1.2n
+C63 r b24 1.2n
+R127 k24 b24 2.2meg
+Q24 k24 b24 0 NPN
+R120 b2 k24 10k
+R121 k24 o121 33k
+C59 o121 out2 2.2n
+RSENSE2 out2 0 100
