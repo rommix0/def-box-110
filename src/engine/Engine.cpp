@@ -3,12 +3,23 @@
 
 namespace defbox {
 
-void Engine::prepare(double sr)
+bool Engine::prepare(double sr, const Tuning& t, std::string* err)
 {
-    src.prepare(sr);
-    kick.prepare(sr); snare.prepare(sr); metals.prepare(sr); clap.prepare(sr);
+    if (!src.prepare(t.parts[Tuning::Sources], err)) return false;
+    if (!bd.prepare("bd", t.parts[Tuning::Bd], err)) return false;
+    if (!sdcp.prepare("sdcp", t.parts[Tuning::SdCp], err)) return false;
+    if (!metals.prepare("metals", t.parts[Tuning::Metals], err)) return false;
+    for (VoiceBlock* v : { &bd, &sdcp, &metals }) v->setPulseMs(t.pulseMs);
+    lBD = bd.line("BD");
+    lSD = sdcp.line("SD");
+    lCH = metals.line("CH");
+    lOH = metals.line("OH");
+    lCY = metals.line("CY");
+    clap = t.clap;
+    for (auto& r : rs) r.prepare(sr);
     out.prepare(sr);
-    queued = 0;
+    queued = accents = 0;
+    return true;
 }
 
 bool Engine::trigger(uint8_t mask, int offset)
@@ -26,22 +37,33 @@ void Engine::process(float* main, float* const* own, int n)
         for (int q = 0; q < queued; ++q) {
             const auto& p = queue[q];
             if (std::min(p.offset, n - 1) != i) continue;
-            if (p.mask & HBD) kick.trigger();
-            if (p.mask & HSD) snare.trigger();
-            if (p.mask & (HCH | HOH | HCY)) metals.trigger(p.mask & HCH, p.mask & HOH, p.mask & HCY);
-            if (p.mask & HCP) clap.trigger();
-            if (p.mask & HAC) out.accentHit();
+            if (p.mask & HBD) bd.fire(lBD);
+            if (p.mask & HSD) sdcp.fire(lSD);
+            if (p.mask & HCH) metals.fire(lCH);
+            if (p.mask & HOH) metals.fire(lOH);
+            if (p.mask & HCY) metals.fire(lCY);
+            if (p.mask & HCP) fireClap(sdcp, clap);
+            if ((p.mask & HAC) && accents < kQueue) accentIn[accents++] = latencySamples();
         }
-        const SourceFrame f = src.next();
-        const float bd = kick.next(f), sd = snare.next(f), m = metals.next(f), cp = clap.next(f);
+        // The accent envelope starts when its step reaches the output, after the resampler's delay.
+        for (int a = 0; a < accents;) {
+            if (accentIn[a]-- <= 0) { out.accentHit(); accentIn[a] = accentIn[--accents]; }
+            else ++a;
+        }
+        for (int k = rs[0].need(); k > 0; --k) {
+            src.step();
+            const double iBd = bd.step(src), iSd = sdcp.step(src), iCp = sdcp.current2(), iM = metals.step(src);
+            rs[OBD].push((float)(kAmpsToFloat * iBd));
+            rs[OSD].push((float)(kAmpsToFloat * iSd));
+            rs[OCP].push((float)(kAmpsToFloat * iCp));
+            rs[OMetals].push((float)(kAmpsToFloat * iM));
+        }
+        float v[4];
+        for (int k = 0; k < 4; ++k) v[k] = rs[k].pop();
         float g = 0;
-        main[i] = out.process(bd + sd, m, cp, &g);
-        if (own) {
-            if (own[OBD]) own[OBD][i] = bd * g;
-            if (own[OSD]) own[OSD][i] = sd * g;
-            if (own[OCP]) own[OCP][i] = cp * g;
-            if (own[OMetals]) own[OMetals][i] = m * g;
-        }
+        main[i] = out.process(v[OBD] + v[OSD], v[OMetals], v[OCP], &g);
+        if (own)
+            for (int k = 0; k < 4; ++k) if (own[k]) own[k][i] = v[k] * g;
     }
     queued = 0;
 }

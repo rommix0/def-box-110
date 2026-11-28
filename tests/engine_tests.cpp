@@ -117,64 +117,10 @@ std::vector<float> fullScale(std::vector<float> x)
 }
 }
 
-// ---------------------------------------------------------------- DSP blocks
-#include "Dsp.h"
+// ---------------------------------------------------------------- Noise register
+#include "Blocks.h"
+#include "Circuits.h"
 using namespace defbox;
-
-namespace {
-// Drive a filter with a sine for 0.2 s; peak output over the last 0.1 s.
-template <class F> double steadyGain(F& f, double sr, double hz)
-{
-    const int n = (int)(0.2 * sr);
-    double pk = 0;
-    for (int i = 0; i < n; ++i) {
-        const float y = f.process((float)std::sin(2 * kPi * hz * i / sr));
-        if (i >= n / 2) pk = std::max(pk, (double)std::fabs(y));
-    }
-    return pk;
-}
-}
-
-TEST(test_biquad_bandpass_unity_at_centre)
-{
-    Biquad b; b.bandpass(44100, 7200, 6.0);
-    CHECK_NEAR(steadyGain(b, 44100, 7200), 1.0, 0.02, "0 dB at centre");
-    Biquad c; c.bandpass(44100, 7200, 6.0);
-    CHECK(steadyGain(c, 44100, 1000) < 0.1, "1 kHz well down");
-}
-
-// The matched band-pass follows the analog response up to Nyquist (RBJ falls 11 dB short at 19 kHz
-// at 44.1 kHz), so a broad band-pass sounds the same at every sample rate.
-TEST(test_bandpass_matched_tracks_analog)
-{
-    auto analogDb = [](double f, double f0, double q) {
-        const double x = f / f0, re = 1 - x * x, im = x / q;
-        return 20 * std::log10((x / q) / std::sqrt(re * re + im * im));
-    };
-    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
-        for (double f : { 2000.0, 8460.0, 16000.0, 19000.0 }) {
-            Biquad b;
-            b.bandpassMatched(sr, 8460, 2.075);
-            const double db = 20 * std::log10(steadyGain(b, sr, f));
-            CHECK_NEAR(db, analogDb(f, 8460, 2.075), 1.2, "matched band-pass at " + std::to_string((int)f) + " Hz, " + std::to_string((int)sr));
-        }
-}
-
-// The one-pole high-pass follows the analog response at every rate, also near Nyquist.
-TEST(test_onepole_hp_tracks_analog)
-{
-    const double fc = 7234;
-    for (double sr : { 44100.0, 96000.0, 192000.0 })
-        for (double f : { 2000.0, 7234.0, 16000.0, 19000.0 }) {
-            OnePoleHP h;
-            h.set(sr, 1000.0 / (2 * kPi * fc));
-            const double x = f / fc, analog = 20 * std::log10(x / std::sqrt(1 + x * x));
-            CHECK_NEAR(20 * std::log10(steadyGain(h, sr, f)), analog, 1.0, "one-pole HP at " + std::to_string((int)f) + " Hz, " + std::to_string((int)sr));
-        }
-}
-
-// ---------------------------------------------------------------- Sources
-#include "Sources.h"
 
 // HD14006 18-bit register, feedback Q18 XOR Q13, seed 0x3FFFF. Reference bits and cycle length
 // computed independently in Python when the plan was written.
@@ -191,117 +137,8 @@ TEST(test_noise_register_bits)
     CHECK(n == 32767, "cycle length " + std::to_string(n));
 }
 
-TEST(test_noise_same_bits_every_rate)
-{
-    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 }) {
-        NoiseSource src;
-        src.prepare(sr, 80000.0);
-        for (int i = 0; i < (int)sr; ++i) src.next();
-        CHECK(std::llabs(src.clocks() - 80000) <= 1, "80000 clocks in 1 s at " + std::to_string((int)sr));
-        NoiseRegister ref;
-        for (long long k = 0; k < src.clocks(); ++k) ref.clock();
-        CHECK(ref.state == src.state(), "same register state at " + std::to_string((int)sr));
-    }
-}
-
-// The noise's audible band is the same at every host rate: RMS in 2-10 kHz within 0.5 dB of 44.1 kHz
-// (the band stops at 10 kHz so the measuring filters themselves do not warp near 44.1 kHz's Nyquist).
-TEST(test_noise_band_same_every_rate)
-{
-    auto bandDb = [](double sr) {
-        NoiseSource src;
-        src.prepare(sr, 80000.0);
-        Biquad hp, lp;
-        hp.highpass(sr, 2000.0, 0.7071);
-        lp.lowpass(sr, 10000.0, 0.7071);
-        double acc = 0;
-        const int n = (int)(0.5 * sr);
-        for (int i = 0; i < n; ++i) { const float y = lp.process(hp.process(src.next())); if (i > n / 10) acc += (double)y * y; }
-        return 10 * std::log10(acc / (n - n / 10 - 1));
-    };
-    const double d0 = bandDb(44100);
-    for (double sr : { 48000.0, 96000.0, 192000.0 }) {
-        const double d = bandDb(sr);
-        std::printf("     noise 2-10 kHz @%.0f: %.2f dB (44.1 kHz: %.2f)\n", sr, d, d0);
-        CHECK(std::fabs(d - d0) <= 0.5, "noise band level at " + std::to_string((int)sr) + " within 0.5 dB of 44.1 kHz");
-    }
-}
-
+// ---------------------------------------------------------------- Measurements
 namespace {
-std::vector<float> renderOsc(double sr, double periodMs, int n)
-{
-    SquareOsc o;
-    o.set(sr, periodMs, 0.0);
-    std::vector<float> y(n);
-    for (auto& s : y) s = o.next();
-    return y;
-}
-
-// Magnitude of the 4-term Blackman-Harris windowed DFT of x at hz (sidelobes under -92 dB).
-double dftMag(const std::vector<float>& x, double sr, double hz)
-{
-    const size_t n = x.size();
-    double re = 0, im = 0;
-    for (size_t i = 0; i < n; ++i) {
-        const double u = 2 * kPi * i / (n - 1);
-        const double w = 0.35875 - 0.48829 * std::cos(u) + 0.14128 * std::cos(2 * u) - 0.01168 * std::cos(3 * u);
-        const double ph = 2 * kPi * hz * i / sr;
-        re += w * x[i] * std::cos(ph); im -= w * x[i] * std::sin(ph);
-    }
-    return std::sqrt(re * re + im * im);
-}
-}
-
-TEST(test_osc_periods)
-{
-    for (double ms : { 0.88, 1.26, 3.28, 2.25 }) {
-        const double f0 = 1000.0 / ms;
-        const double f = peakHz(renderOsc(44100, ms, 22050), 44100, 0.8 * f0, 1.2 * f0);
-        CHECK_NEAR(f, f0, 0.01 * f0, "fundamental within 1% for " + std::to_string(ms) + " ms");
-    }
-}
-
-// Every alias of an odd harmonic between Nyquist and 2x the sample rate stays 60 dB under the
-// fundamental. Probes within 15 Hz of a true harmonic are skipped.
-TEST(test_osc_alias_below_60db)
-{
-    const double sr = 44100;
-    for (double ms : { 0.88, 1.26, 3.28, 2.25 }) {
-        const double f0 = 1000.0 / ms;
-        const auto y = renderOsc(sr, ms, (int)sr);
-        const double m0 = dftMag(y, sr, f0);
-        double worst = -300, worstHz = 0;
-        for (int k = 1; k * f0 < 2 * sr; k += 2) {
-            if (k * f0 <= sr / 2) continue;
-            double fa = std::fmod(k * f0, sr);
-            if (fa > sr / 2) fa = sr - fa;
-            const double nearest = std::round(fa / f0) * f0;
-            if (std::fabs(fa - nearest) < 15.0) continue;
-            const double db = 20 * std::log10(dftMag(y, sr, fa) / m0 + 1e-30);
-            if (db > worst) { worst = db; worstHz = fa; }
-        }
-        std::printf("     osc %.2f ms: worst alias %.1f dB at %.0f Hz\n", ms, worst, worstHz);
-        CHECK(worst < -60.0, "aliases under -60 dB for " + std::to_string(ms) + " ms");
-    }
-}
-
-
-// ---------------------------------------------------------------- Voices
-#include "Voices.h"
-
-namespace {
-// One hit, starting on sample 0, with the voice fed by its own fresh Sources.
-template <class V> std::vector<float> renderHit(V& v, double sr, int n)
-{
-    v.prepare(sr);
-    Sources src;
-    src.prepare(sr);
-    v.trigger();
-    std::vector<float> out(n);
-    for (auto& x : out) x = v.next(src.next());
-    return out;
-}
-
 // Onset (first sample above 5% of peak) to the maximum of a 1 ms trailing RMS within 50 ms of
 // onset: the same metric as tools/compare.py's onset_to_peak_ms.
 double onsetToPeakMs(const std::vector<float>& x, double sr)
@@ -318,92 +155,6 @@ double onsetToPeakMs(const std::vector<float>& x, double sr)
     return (bestAt - on) * 1000.0 / sr;
 }
 
-template <class V> void checkRetrigger(const char* name)
-{
-    V v;
-    v.prepare(44100);
-    Sources src;
-    src.prepare(44100);
-    bool ok = true;
-    for (int i = 0; i < 44100; ++i) {
-        if (i % 10 == 0) v.trigger();
-        const float y = v.next(src.next());
-        if (!std::isfinite(y) || std::fabs(y) >= 2.0f) { ok = false; break; }
-    }
-    CHECK(ok, std::string(name) + " stays finite and below 2.0 under retrigger");
-}
-
-// Smoothed decay at other rates within 10% of 44.1 kHz.
-template <class V> void checkRates(const char* name, double seconds)
-{
-    V a;
-    const double d0 = envDecayMs(renderHit(a, 44100, (int)(seconds * 44100)), 44100);
-    for (double sr : { 48000.0, 96000.0, 192000.0 }) {
-        V v;
-        const double d = envDecayMs(renderHit(v, sr, (int)(seconds * sr)), sr);
-        std::printf("     %s @%.0f: smoothed decay %.1f ms (44.1 kHz: %.1f)\n", name, sr, d, d0);
-        CHECK(std::fabs(d - d0) <= 0.1 * d0, std::string(name) + " decay matches 44.1 kHz at " + std::to_string((int)sr));
-    }
-}
-
-// The recording's ring: compare.py's measure() peak in 40-200 Hz over DR110KIK.WAV is 50.47 Hz;
-// from 20 ms after onset it is 49.80 Hz, so this peak is the ring, not the thump.
-constexpr double kBdRefHz = 50.47;
-}
-
-
-TEST(test_bd_rates) { checkRates<Kick>("bd", 0.5); }
-
-TEST(test_bd_thump_is_part0)
-{
-    Kick v;
-    v.prepare(44100);
-    Sources src;
-    src.prepare(44100);
-    float before = 0;
-    for (int i = 0; i < 100; ++i) before = std::max(before, std::fabs(v.parts(src.next())[0]));
-    v.trigger();
-    float after = 0;
-    for (int i = 0; i < 44; ++i) after = std::max(after, std::fabs(v.parts(src.next())[0]));
-    CHECK(before == 0.0f, "no thump before the trigger");
-    CHECK(after > 0.0f, "thump within 1 ms of the trigger");
-}
-
-TEST(test_bd_retrigger) { checkRetrigger<Kick>("bd"); }
-
-
-TEST(test_sd_rates) { checkRates<Snare>("sd", 0.5); }
-TEST(test_sd_retrigger) { checkRetrigger<Snare>("sd"); }
-
-// ---------------------------------------------------------------- Metals (CH, OH, CY) and clap
-namespace {
-// One Metals hit (any of CH / OH / CY) at sample `at` of an n-sample render with its own Sources.
-std::vector<float> renderMetals(double sr, int n, std::vector<std::array<int, 4>> hits /* at, ch, oh, cy */,
-                                std::vector<float>* ohEnv = nullptr)
-{
-    Metals m;
-    m.prepare(sr);
-    Sources src;
-    src.prepare(sr);
-    std::vector<float> out(n);
-    for (int i = 0; i < n; ++i) {
-        for (auto& h : hits) if (h[0] == i) m.trigger(h[1] != 0, h[2] != 0, h[3] != 0);
-        out[i] = m.next(src.next());
-        if (ohEnv) ohEnv->push_back(m.ohEnv());
-    }
-    return out;
-}
-
-void checkMetal(const char* name, std::array<int, 3> which, double seconds, double dLo, double dHi, double tLo, double tHi)
-{
-    const double sr = 44100;
-    const auto x = renderMetals(sr, (int)(seconds * sr), { { 0, which[0], which[1], which[2] } });
-    const double d = envDecayMs(x, sr), t = onsetToPeakMs(x, sr);
-    std::printf("     %s: smoothed decay %.1f ms, onset-to-peak %.1f ms, peak %.2f\n", name, d, t, peakAbs(x));
-    CHECK(d >= dLo && d <= dHi, std::string(name) + " smoothed -20 dB decay");
-    CHECK(t >= tLo && t <= tHi, std::string(name) + " onset-to-peak");
-}
-
 double rmsAt(const std::vector<float>& x, double sr, double ms, double winMs = 5.0)
 {
     const int a = (int)(ms * 0.001 * sr), w = (int)(winMs * 0.001 * sr);
@@ -412,48 +163,6 @@ double rmsAt(const std::vector<float>& x, double sr, double ms, double winMs = 5
     return std::sqrt(s / w);
 }
 }
-
-// Onset-to-peak bounds for the metals are 2-8 ms, not the recordings' value +-1 ms: the recordings'
-// 1 ms RMS stays within ~3 dB of its maximum for the first 10 ms, so where that maximum lands is
-// decided by the noise. The bounds still catch an instant spike (< 2 ms) or a slow swell (> 8 ms).
-
-
-
-// A closed hat cuts an open hat's tail (Q4 discharging C8).
-
-// Open on closed at the same step: the owner's manual's "Closed Hihat with Accent".
-
-TEST(test_metals_16ths_300bpm)
-{
-    const double sr = 44100;
-    std::vector<std::array<int, 4>> hits;
-    for (int i = 0; i < 40; ++i) hits.push_back({ (int)(i * 0.05 * sr), 1, 0, 0 });
-    const auto x = renderMetals(sr, (int)(2.0 * sr), hits);
-    bool ok = true;
-    for (float s : x) ok = ok && std::isfinite(s) && std::fabs(s) < 2.0f;
-    CHECK(ok, "CH every 50 ms stays finite and below 2.0");
-    for (std::array<int, 3> w : { std::array<int, 3>{ 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }) {
-        std::vector<std::array<int, 4>> fast;
-        for (int i = 0; i < 44100; i += 10) fast.push_back({ i, w[0], w[1], w[2] });
-        const auto y = renderMetals(sr, 44100, fast);
-        bool ok2 = true;
-        for (float s : y) ok2 = ok2 && std::isfinite(s) && std::fabs(s) < 2.0f;
-        CHECK(ok2, "retrigger every 10 samples stays finite and below 2.0");
-    }
-}
-
-TEST(test_metals_rates)
-{
-    for (std::array<int, 3> w : { std::array<int, 3>{ 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }) {
-        const double d0 = envDecayMs(renderMetals(44100, 88200, { { 0, w[0], w[1], w[2] } }), 44100);
-        for (double sr : { 48000.0, 96000.0, 192000.0 }) {
-            const double d = envDecayMs(renderMetals(sr, (int)(2 * sr), { { 0, w[0], w[1], w[2] } }), sr);
-            std::printf("     metals %d%d%d @%.0f: smoothed decay %.1f ms (44.1 kHz: %.1f)\n", w[0], w[1], w[2], sr, d, d0);
-            CHECK(std::fabs(d - d0) <= 0.1 * d0, "metals decay at " + std::to_string((int)sr) + " within 10% of 44.1 kHz");
-        }
-    }
-}
-
 
 namespace {
 // Local maxima of a 1 ms trailing RMS in the first 30 ms after onset, at least 5 ms apart, that
@@ -485,9 +194,6 @@ std::vector<double> burstTimesMs(const std::vector<float>& x, double sr)
 }
 
 
-
-TEST(test_cp_rates) { checkRates<Clap>("cp", 0.5); }
-TEST(test_cp_retrigger) { checkRetrigger<Clap>("cp"); }
 
 // ---------------------------------------------------------------- Output stage and engine
 #include "Engine.h"
@@ -530,7 +236,8 @@ Run renderEngine(Engine& e, int n, const std::vector<TimedHit>& hits, int block 
 Engine makeEngine(float balance, float accent, float volume, double sr = 44100)
 {
     Engine e;
-    e.prepare(sr);
+    std::string err;
+    CHECK(e.prepare(sr, {}, &err), "engine prepare: " + err);
     e.setControls(balance, accent, volume);
     return e;
 }
@@ -561,10 +268,13 @@ TEST(test_accent)
         const auto plain = renderEngine(e, 22050, { { 0, m } }).main;
         int at = 0;
         for (size_t i = 0; i < plain.size(); ++i) if (std::fabs(plain[i]) > std::fabs(plain[at])) at = (int)i;
-        const double expected = 1.0 + 2.0 * std::exp(-(at / 44.1) / 47.0);
-        const float acc = peakOf((uint8_t)(m | HAC), 0.5f, 1.0f, 0.5f);
-        const double ratio = acc / peakAbs(plain);
-        std::printf("     accent on %s: %.2fx (expected %.2fx, peak at %.1f ms)\n", m == HCH ? "ch" : "cp", ratio, expected, at / 44.1);
+        const double expected = 1.0 + 2.0 * std::exp(-((at - e.latencySamples()) / 44.1) / 47.0);
+        // The accent multiplies the mix: compare both renders at the plain hit's peak sample (the clap's bursts are
+        // nearly equal, so the accented peak can land on another burst).
+        auto ea = makeEngine(0.5f, 1.0f, 0.5f);
+        const auto acc = renderEngine(ea, 22050, { { 0, (uint8_t)(m | HAC) } }).main;
+        const double ratio = std::fabs(acc[at]) / std::fabs(plain[at]);
+        std::printf("     accent on %s: %.2fx (expected %.2fx, peak %.1f ms after the step)\n", m == HCH ? "ch" : "cp", ratio, expected, (at - e.latencySamples()) / 44.1);
         CHECK(std::fabs(ratio - expected) <= 0.05 * expected, "accent at max follows its decaying envelope");
     }
     CHECK_NEAR(peakOf(HCH | HAC, 0.5f, 0.0f, 0.5f), peakOf(HCH, 0.5f, 0.0f, 0.5f), 1e-6, "accent knob 0: no accent");
@@ -582,14 +292,16 @@ TEST(test_own_outputs)
     const auto r = renderEngine(e, 22050, { { 0, HBD } });
     float diff = 0;
     for (size_t i = 0; i < r.main.size(); ++i) diff = std::max(diff, std::fabs(r.main[i] - r.own[OBD][i]));
-    CHECK(peakAbs(r.own[OBD]) > 0.05f && diff < 1e-6f, "kick on its own output equals the kick in main at balance centre");
+    CHECK(peakAbs(r.own[OBD]) > 0.005f && diff < 1e-6f, "kick on its own output equals the kick in main at balance centre");
     auto f = makeEngine(0.5f, 0.5f, 0.5f);
     const auto s = renderEngine(f, 22050, { { 0, HOH } });
-    CHECK(peakAbs(s.own[OMetals]) > 0.05f, "open hat on the metals output");
-    CHECK(peakAbs(s.own[OBD]) == 0.0f && peakAbs(s.own[OSD]) == 0.0f && peakAbs(s.own[OCP]) == 0.0f, "and nowhere else");
+    CHECK(peakAbs(s.own[OMetals]) > 0.005f, "open hat on the metals output");
+    // Nowhere else: the other blocks only leak (circuits at rest pass about 1e-11 A).
+    const float other = std::max({ peakAbs(s.own[OBD]), peakAbs(s.own[OSD]), peakAbs(s.own[OCP]) });
+    CHECK(other < 1e-5f * peakAbs(s.own[OMetals]) + 1e-9f, "and nowhere else (" + std::to_string(other) + ")");
     auto g = makeEngine(0.5f, 0.5f, 0.5f);
     const auto t = renderEngine(g, 22050, { { 0, 0x7F } }, 512, false);
-    CHECK(peakAbs(t.main) > 0.05f, "null separate outputs are fine");
+    CHECK(peakAbs(t.main) > 0.005f, "null separate outputs are fine");
 }
 
 TEST(test_block_size_invariance)
@@ -646,7 +358,7 @@ TEST(test_reprepare_while_ringing)
     const std::vector<float> first(after.begin(), after.begin() + 512);
     bool finite = true;
     for (float s : after) finite = finite && std::isfinite(s);
-    CHECK(finite && peakAbs(first) < 1e-4f, "silent and finite after re-prepare");
+    CHECK(finite && peakAbs(first) < 1e-5f, "silent and finite after re-prepare (leak is about -126 dB)");
     auto fresh = makeEngine(0.5f, 0.5f, 0.8f, 96000);
     const auto ref = renderEngine(fresh, 1024, { { 512, HCH } }).main;
     float d = 0;
@@ -670,42 +382,74 @@ TEST(test_trigger_offsets_out_of_range)
     CHECK(peakAbs(main) > 0.0f, "the accepted ones played");
 }
 
-// Level candidates for the listening round (build/ab/levels_{A,B,C}.wav): one 2-bar pattern at 120 BPM
-// through the engine, mixed from its separate outputs with per-voice weights, peak-normalised to -1 dBFS.
-//   A: every voice at the same peak.  B: the mix resistors, relative to BD (R86 15k): SD R85 5.6k,
-//   metals R88 5.6k, clap R121 33k.  C: halfway between A and B in dB.
-TEST(test_render_level_candidates)
+TEST(test_engine_rejects_bad_netlist)
 {
-    const double sr = 44100;
-    const int step = (int)(0.125 * sr), n = 32 * step + (int)sr;
-    std::vector<TimedHit> hits;
-    for (int bar = 0; bar < 2; ++bar)
-        for (int s = 0; s < 16; ++s) {
-            uint8_t m = 0;
-            if (s == 0 || s == 8) m |= HBD;
-            if (s == 4 || s == 12) m |= HSD;
-            if (s % 2 == 0) m |= (s == 14 ? HOH : HCH);
-            if (s == 12) m |= HCP;
-            if (bar == 0 && s == 0) m |= HCY;
-            if (bar == 1 && s == 0) m |= HAC;
-            hits.push_back({ (bar * 16 + s) * step, m });
-        }
-    auto e = makeEngine(0.5f, 0.5f, 0.5f);
-    const auto r = renderEngine(e, n, hits);
-    const double rB[4] = { 1.0, 15.0 / 5.6, 15.0 / 33.0, 15.0 / 5.6 }; // OBD, OSD, OCP, OMetals
-    const auto dir = g_buildDir / "ab";
-    std::filesystem::create_directories(dir);
-    for (const char* which : { "A", "B", "C" }) {
-        std::vector<float> mix(n, 0.0f);
-        for (int o = 0; o < 4; ++o) {
-            const double w = which[0] == 'A' ? 1.0 : which[0] == 'B' ? rB[o] : std::sqrt(rB[o]);
-            for (int i = 0; i < n; ++i) mix[i] += (float)(w * r.own[o][i]);
-        }
-        const float k = 0.891f / std::max(1e-9f, peakAbs(mix));
-        for (auto& s : mix) s *= k;
-        writeWav16(dir / (std::string("levels_") + which + ".wav"), mix, (int)sr);
+    Engine e;
+    Tuning t;
+    t.parts[Tuning::Metals] = { { "NOPE", 1.0 } };
+    std::string err;
+    CHECK(!e.prepare(44100, t, &err), "prepare fails");
+    CHECK(err.find("metals") != std::string::npos, "error names the circuit: " + err);
+}
+
+// Each voice's peak in main at volume 1, balance centre, accent 0 (sets Engine::kAmpsToFloat).
+TEST(test_voice_peaks_print)
+{
+    const std::pair<const char*, uint8_t> v[] = { { "bd", HBD }, { "sd", HSD }, { "ch", HCH }, { "oh", HOH }, { "cy", HCY }, { "cp", HCP } };
+    float loudest = 0;
+    std::printf("     main peaks:");
+    for (auto& [name, m] : v) {
+        const float p = peakOf(m, 0.5f, 0.0f, 1.0f, 1.0);
+        std::printf(" %s %.3f", name, p);
+        loudest = std::max(loudest, p);
     }
-    CHECK(std::filesystem::exists(dir / "levels_C.wav"), "level candidates written");
+    std::printf("\n");
+    CHECK(loudest > 0.35f && loudest < 0.65f, "the loudest voice peaks near 0.5");
+}
+
+// Each voice at 44.1 / 48 / 96 / 192 kHz: smoothed decay within 2%, 1/3-octave bands within 0.5 dB to 18 kHz.
+TEST(test_same_at_every_rate)
+{
+    const std::pair<const char*, uint8_t> v[] = { { "bd", HBD }, { "sd", HSD }, { "ch", HCH }, { "oh", HOH }, { "cy", HCY }, { "cp", HCP } };
+    for (auto& [name, m] : v) {
+        std::vector<double> ref;
+        double d0 = 0;
+        for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 }) {
+            auto e = makeEngine(0.5f, 0.0f, 1.0f, sr);
+            const auto x = renderEngine(e, (int)(1.0 * sr), { { 0, m } }).main;
+            const double d = envDecayMs(x, sr);
+            std::vector<double> bands;
+            for (double fc = 100; fc <= 16000; fc *= std::pow(2.0, 1.0 / 3.0)) {
+                double acc = 0;
+                const int nb = 8;
+                for (int k = 0; k < nb; ++k) {
+                    const double f = fc * std::pow(2.0, (k - nb / 2 + 0.5) / (3.0 * nb));
+                    double re = 0, im = 0;
+                    for (size_t i = 0; i < x.size(); ++i) { re += x[i] * std::cos(2 * kPi * f * i / sr); im -= x[i] * std::sin(2 * kPi * f * i / sr); }
+                    acc += (re * re + im * im) / (sr * sr);
+                }
+                bands.push_back(10 * std::log10(acc + 1e-30));
+            }
+            if (sr == 44100.0) { ref = bands; d0 = d; continue; }
+            double worst = 0;
+            for (size_t b = 0; b < bands.size(); ++b) worst = std::max(worst, std::fabs(bands[b] - ref[b]));
+            std::printf("     %s @%.0f: decay %.1f ms (44.1: %.1f), worst band %.2f dB\n", name, sr, d, d0, worst);
+            CHECK(std::fabs(d - d0) <= 0.02 * d0, std::string(name) + " decay within 2% at " + std::to_string((int)sr));
+            CHECK(worst <= 0.5, std::string(name) + " bands within 0.5 dB at " + std::to_string((int)sr));
+        }
+    }
+}
+
+// Review focus 1: every line every 10 host samples for 1 s.
+TEST(test_retrigger_storm)
+{
+    auto e = makeEngine(0.5f, 1.0f, 1.0f);
+    std::vector<TimedHit> hits;
+    for (int i = 0; i < 44100; i += 10) hits.push_back({ i, 0x7F });
+    const auto x = renderEngine(e, 44100, hits).main;
+    bool ok = true;
+    for (float s2 : x) ok = ok && std::isfinite(s2) && std::fabs(s2) <= 1.0f;
+    CHECK(ok, "main finite and in [-1, 1]");
 }
 
 // ---------------------------------------------------------------- Circuit solver
@@ -1378,21 +1122,16 @@ TEST(test_render_wavs)
     const auto dir = g_buildDir / "renders";
     std::filesystem::create_directories(dir);
     const int sr = 44100;
-    {
-        Sources src;
-        src.prepare(sr);
-        std::vector<float> hat(sr / 2), cym(sr / 2);
-        for (size_t i = 0; i < hat.size(); ++i) { const auto f = src.next(); hat[i] = f.hat; cym[i] = f.cym; }
-        writeWav16(dir / "sources_hat.wav", fullScale(hat), sr);
-        writeWav16(dir / "sources_cym.wav", fullScale(cym), sr);
+    const std::tuple<const char*, uint8_t, int, double> v[] = {
+        { "bd", HBD, OBD, 0.5 }, { "sd", HSD, OSD, 0.5 }, { "ch", HCH, OMetals, 0.5 },
+        { "oh", HOH, OMetals, 1.5 }, { "cy", HCY, OMetals, 2.0 }, { "cp", HCP, OCP, 0.5 } };
+    for (auto& [name, m, o, secs] : v) {
+        auto e = makeEngine(0.5f, 0.0f, 1.0f);
+        const auto r = renderEngine(e, (int)(secs * sr), { { 0, m } });
+        const int lat = e.latencySamples();
+        writeWav16(dir / (std::string(name) + ".wav"), fullScale(std::vector<float>(r.own[o].begin() + lat, r.own[o].end())), sr);
     }
-    { Kick v; writeWav16(dir / "bd.wav", fullScale(renderHit(v, sr, sr / 2)), sr); }
-    { Snare v; writeWav16(dir / "sd.wav", fullScale(renderHit(v, sr, sr / 2)), sr); }
-    writeWav16(dir / "ch.wav", fullScale(renderMetals(sr, sr / 2, { { 0, 1, 0, 0 } })), sr);
-    writeWav16(dir / "oh.wav", fullScale(renderMetals(sr, sr * 3 / 2, { { 0, 0, 1, 0 } })), sr);
-    writeWav16(dir / "cy.wav", fullScale(renderMetals(sr, sr * 2, { { 0, 0, 0, 1 } })), sr);
-    { Clap v; writeWav16(dir / "cp.wav", fullScale(renderHit(v, sr, sr / 2)), sr); }
-    CHECK(std::filesystem::exists(dir / "sources_cym.wav"), "renders written");
+    CHECK(std::filesystem::exists(dir / "cp.wav"), "renders written");
 }
 
 int main(int argc, char** argv)
