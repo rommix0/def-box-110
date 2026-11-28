@@ -175,8 +175,11 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
             dio.push_back({ t[0], nodeIndex(t[1]), nodeIndex(t[2]) });
             break;
         case 'Q':
-            if (t.size() != 5 || (t[4] != "NPN" && t[4] != "PNP")) return fail(lineNo, "expected Q<name> c b e NPN|PNP");
+            if ((t.size() != 5 && t.size() != 6) || (t[4] != "NPN" && t[4] != "PNP")
+                || (t.size() == 6 && (t[5].rfind("bf=", 0) != 0 || !parseValue(t[5].substr(3), val) || val <= 0)))
+                return fail(lineNo, "expected Q<name> c b e NPN|PNP [bf=<beta>]");
             bjt.push_back({ t[0], nodeIndex(t[1]), nodeIndex(t[2]), nodeIndex(t[3]), t[4] == "NPN" ? 1.0 : -1.0 });
+            bjt.back().bfOv = t.size() == 6 ? val : -1;
             break;
         case 'V':
             if (t.size() != 4 || !parseValue(t[3], val)) return fail(lineNo, "expected V<name> plus minus volts");
@@ -191,7 +194,7 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
         }
     }
 
-    for (auto& q : bjt) { const auto& md = q.s > 0 ? npn : pnp; q.is = md.is; q.bf = md.bf; q.br = md.br; }
+    for (auto& q : bjt) { const auto& md = q.s > 0 ? npn : pnp; q.is = md.is; q.bf = q.bfOv > 0 ? q.bfOv : md.bf; q.br = md.br; }
     for (auto& d : dio) { d.is = dm.is; d.n = dm.n; }
     for (const auto& o : ov) {
         bool found = false;

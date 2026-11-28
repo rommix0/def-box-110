@@ -53,7 +53,8 @@ private:
 // Inputs a netlist may declare, set every sample from the SourcesBlock: VHAT (IC5a output), VCYM (IC5b output),
 // NOISE N (the register's Q18). Output: node "out" with RSENSE (about 100 ohms) to ground, standing in for the
 // mix bus: step() returns the current the voice drives into it (its Norton current), so voices sharing a bus
-// add up as they do on the board, whatever path they reach it by (a resistor, or BD's C46).
+// add up as they do on the board, whatever path they reach it by (a resistor, or BD's C46). A block may have a
+// second output, node "out2" with RSENSE2 (the clap, in the snare's block).
 class VoiceBlock {
 public:
     bool prepare(std::string_view circuit, const std::vector<PartOverride>& ov = {}, std::string* err = nullptr);
@@ -63,19 +64,20 @@ public:
     void cancel();                           // drops every pending pulse (lines go idle)
     void setPulseMs(double ms);              // default 1.0, clamped to 0.5-10
     double step(const SourcesBlock& src);    // one kSimRate sample; returns the current into the bus, amps
+    double current2() const { return i2; }   // the second output's current this sample (0 without one)
     const Circuit& circuit() const { return c; }
 
 private:
     struct Pending { int line; long long start, end; };
     static constexpr int kPending = 8;
     Circuit c;
-    int nOut = -1, sHat = -1, sCym = -1, sNoise = -1;
+    int nOut = -1, nOut2 = -1, sHat = -1, sCym = -1, sNoise = -1;
     std::vector<double> idle;                // each source's value after load (a TRIG line's idle level)
     std::vector<char> active, want;       // line driven low now / this sample
     Pending pend[kPending] {};
     int nPend = 0;
     long long t = 0;
-    double pulseMs = 1.0, gSense = 0;        // 1 / RSENSE
+    double pulseMs = 1.0, gSense = 0, gSense2 = 0, i2 = 0; // 1 / RSENSE, 1 / RSENSE2
 };
 
 } // namespace defbox

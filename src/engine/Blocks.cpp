@@ -57,6 +57,13 @@ bool VoiceBlock::prepare(std::string_view circuit, const std::vector<PartOverrid
     const double rs = c.value("RSENSE");
     if (!(rs > 0)) { if (err) *err = std::string(circuit) + ": needs RSENSE from out to ground"; return false; }
     gSense = 1.0 / rs;
+    nOut2 = c.node("out2");
+    gSense2 = 0;
+    if (nOut2 >= 0) {
+        const double rs2 = c.value("RSENSE2");
+        if (!(rs2 > 0)) { if (err) *err = std::string(circuit) + ": out2 needs RSENSE2 to ground"; return false; }
+        gSense2 = 1.0 / rs2;
+    }
     idle.resize(c.sourceCount());
     for (int i = 0; i < c.sourceCount(); ++i) idle[i] = c.sourceValue(i);
     active.assign(c.sourceCount(), 0);
@@ -71,6 +78,7 @@ void VoiceBlock::reset()
     if (sNoise >= 0) c.setSource(sNoise, SourcesBlock::kRail);   // the register's seed has Q18 high
     nPend = 0;
     t = 0;
+    i2 = 0;
     c.reset();
 }
 
@@ -103,6 +111,7 @@ double VoiceBlock::step(const SourcesBlock& src)
     if (sNoise >= 0) { const NoiseEdge e = src.edge(); if (e.fired) c.setSource(sNoise, e.volts, e.frac); }
     c.step();
     ++t;
+    i2 = nOut2 >= 0 ? c.v(nOut2) * gSense2 : 0.0;
     return c.v(nOut) * gSense;
 }
 

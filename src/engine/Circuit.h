@@ -18,7 +18,7 @@ struct PartOverride { std::string name; double value; };
 //   R<name> a b value            resistor
 //   C<name> a b value            capacitor (trapezoidal)
 //   D<name> anode cathode [D]    diode (Shockley)
-//   Q<name> c b e NPN|PNP        transistor (Ebers-Moll)
+//   Q<name> c b e NPN|PNP [bf=<beta>]   transistor (Ebers-Moll); bf overrides the model's for this one
 //   V<name> plus minus volts     DC source; setSource() changes it
 //   X<name> inp inn out OPAMP    op-amp half: gain a0, one pole at gbw/a0, output held inside [vlo, vhi]
 //   .model NPN|PNP|D|OPAMP key=value ...   model parameters (is bf br | is n | a0 gbw vlo vhi)

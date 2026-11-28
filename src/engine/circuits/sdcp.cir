@@ -1,0 +1,52 @@
+* Snare drum and hand clap (Q11-Q16, Q24): one block, because both drive the noise through one VCA, Q12
+* (the snare's envelope through D9, the clap's through D14 / D15). Read from the voicing board.
+* Inputs: TRIG SD / CPI / CPII = the CPU's active-low lines (6 V idle); NOISE N = the register's Q18.
+* Outputs, each held near ground by its sense resistor (the block reports currents):
+*   "out"  (RSENSE)  = the drum bus: the snare's noise (C37 / R85), tone (C34 / R71) and trigger thump (R72 / C36).
+VB2 b2 0 6
+TRIG SD sd 0 6
+NOISE N q18 0
+
+* Noise into Q12's base: IC3's Q18 through the R55 / R54 divider (which also feeds the clap on the board).
+R55 q18 nsd 33k
+R54 nsd 0 10k
+R79 nsd b12 100k
+Q12 k12 b12 0 NPN
+C32 k12 0 470p
+
+* Snare envelope: Q14 charges C52 (check point 13) through R106; R105 / D9 into Q12. The noise appears on
+* node v, which C33 takes to follower Q13.
+R83 sd bq14 100k
+R84 bq14 b2 33k
+Q14 cq14 bq14 b2 PNP
+R106 cq14 e13 220
+C52 e13 0 1u
+R105 e13 v 15k
+D9 v k12
+C33 v b13 3.3n
+R82 b2 b13 100k
+R81 b13 0 100k
+Q13 b2 b13 e13f NPN
+R80 e13f 0 10k
+C37 e13f o37 6.8n
+R85 o37 out 5.6k
+
+* Snare tone: Q11 is a phase-shift oscillator biased just below oscillation (collector, C28, C29 / C31 ladder with
+* R45 / R76, base), kicked from Q14's collector through C35. (This R45 shares its number with the metals' R45.)
+C35 cq14 l2s 1n
+C28 l1s k11 6.8n
+R45 l1s 0 33k
+C29 l1s l2s 6.8n
+R76 l2s 0 33k
+C31 l2s b11 6.8n
+R78 k11 b11 2.2meg
+Q11 k11 b11 e11 NPN bf=450   ; the drawing: 2SC945K or 2SC1815BL (hFE 300-600 / 350-700); generic parts are 200
+R77 e11 0 180     ; drawn 120, struck out and corrected to 180 on the drawing
+R73 b2 k11 10k
+C34 k11 o34 47n
+R71 o34 out 10k
+
+* Trigger thump straight to the bus.
+R72 sd o36 33k
+C36 o36 out 2.2n
+RSENSE out 0 100
