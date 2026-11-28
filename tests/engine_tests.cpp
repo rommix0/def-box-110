@@ -266,6 +266,23 @@ TEST(test_sources_bands)
     }
 }
 
+// ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)
+TEST(test_render_wavs)
+{
+    const auto dir = g_buildDir / "renders";
+    std::filesystem::create_directories(dir);
+    const int sr = 44100;
+    {
+        Sources src;
+        src.prepare(sr);
+        std::vector<float> hat(sr / 2), cym(sr / 2);
+        for (size_t i = 0; i < hat.size(); ++i) { const auto f = src.next(); hat[i] = f.hat; cym[i] = f.cym; }
+        writeWav16(dir / "sources_hat.wav", fullScale(hat), sr);
+        writeWav16(dir / "sources_cym.wav", fullScale(cym), sr);
+    }
+    CHECK(std::filesystem::exists(dir / "sources_cym.wav"), "renders written");
+}
+
 int main(int argc, char** argv)
 {
     // engine_tests.exe lives in build/<Config>/; renders go to build/renders.
