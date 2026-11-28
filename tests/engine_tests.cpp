@@ -796,6 +796,44 @@ TEST(test_trigger_offsets_out_of_range)
     CHECK(peakAbs(main) > 0.0f, "the accepted ones played");
 }
 
+// Level candidates for the listening round (build/ab/levels_{A,B,C}.wav): one 2-bar pattern at 120 BPM
+// through the engine, mixed from its separate outputs with per-voice weights, peak-normalised to -1 dBFS.
+//   A: every voice at the same peak.  B: the mix resistors, relative to BD (R86 15k): SD R85 5.6k,
+//   metals R88 5.6k, clap R121 33k.  C: halfway between A and B in dB.
+TEST(test_render_level_candidates)
+{
+    const double sr = 44100;
+    const int step = (int)(0.125 * sr), n = 32 * step + (int)sr;
+    std::vector<TimedHit> hits;
+    for (int bar = 0; bar < 2; ++bar)
+        for (int s = 0; s < 16; ++s) {
+            uint8_t m = 0;
+            if (s == 0 || s == 8) m |= HBD;
+            if (s == 4 || s == 12) m |= HSD;
+            if (s % 2 == 0) m |= (s == 14 ? HOH : HCH);
+            if (s == 12) m |= HCP;
+            if (bar == 0 && s == 0) m |= HCY;
+            if (bar == 1 && s == 0) m |= HAC;
+            hits.push_back({ (bar * 16 + s) * step, m });
+        }
+    auto e = makeEngine(0.5f, 0.5f, 0.5f);
+    const auto r = renderEngine(e, n, hits);
+    const double rB[4] = { 1.0, 15.0 / 5.6, 15.0 / 33.0, 15.0 / 5.6 }; // OBD, OSD, OCP, OMetals
+    const auto dir = g_buildDir / "ab";
+    std::filesystem::create_directories(dir);
+    for (const char* which : { "A", "B", "C" }) {
+        std::vector<float> mix(n, 0.0f);
+        for (int o = 0; o < 4; ++o) {
+            const double w = which[0] == 'A' ? 1.0 : which[0] == 'B' ? rB[o] : std::sqrt(rB[o]);
+            for (int i = 0; i < n; ++i) mix[i] += (float)(w * r.own[o][i]);
+        }
+        const float k = 0.891f / std::max(1e-9f, peakAbs(mix));
+        for (auto& s : mix) s *= k;
+        writeWav16(dir / (std::string("levels_") + which + ".wav"), mix, (int)sr);
+    }
+    CHECK(std::filesystem::exists(dir / "levels_C.wav"), "level candidates written");
+}
+
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)
 TEST(test_render_wavs)
 {
