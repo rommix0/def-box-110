@@ -88,9 +88,10 @@ private:
     double lastHat = 3, lastCym = 3, lastNoise = 0;
 };
 
-// The clap's CPU pulse train (the firmware isn't available; times from the recording). cpiiMs is a reading:
-// the drawing's "CP TRIG" sketch puts CPII with the last burst.
-struct ClapTiming { double cpiMs[3] = { 0.0, 10.9, 22.0 }; double cpiiMs = 22.0; };
+// The clap's CPU pulse train (the firmware isn't available; CPI times from the recording). CPII: the drawing's
+// "CP TRIG" sketch shows one narrow pulse well after the third CPI pulse, about 33 ms at the CPI pulses' scale
+// (round 2: the clap's tail 72 -> 106 ms, recording 116).
+struct ClapTiming { double cpiMs[3] = { 0.0, 10.9, 22.0 }; double cpiiMs = 33.0; };
 
 // Starts a clap on a block with CPI / CPII lines: a new clap cancels the old one's pending pulses.
 void fireClap(VoiceBlock& v, const ClapTiming& t);

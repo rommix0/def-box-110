@@ -31,7 +31,7 @@ R35 ch bq1 100k
 R22 bq1 b1 33k
 Q1 cq1 bq1 b1 PNP
 R17 cq1 ech 220
-C7 ech 0 0.47u
+C7 ech 0 0.42u      ; drawn 0.47u (electrolytic), -10.6%: closed hat 72 -> 67 ms (recording 65)
 R53 ech n6 33k
 D4 n6 k7
 C23 n6 j 470p
@@ -56,7 +56,7 @@ C22 m j 1n
 * Cymbal, long part: D2 charges C18 from Q5's collector (check point 8); follower Q6 drives R45 / C21 / R47 to
 * node 9, which reaches Q9's collector through D6.
 D2 n8 c18
-C18 c18 0 1u
+C18 c18 0 0.85u     ; drawn 1u (electrolytic), -15%: cymbal 412 -> 370 ms (recording 347)
 R44 c18 0 680k
 Q6 b1 c18 e6 NPN
 R45 e6 c21 33k

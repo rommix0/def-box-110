@@ -257,8 +257,9 @@ TEST(test_balance)
     CHECK_NEAR(peakOf(HBD, 0.0f, 0.5f, 0.5f), 2.0 * peakOf(HBD, 0.5f, 0.5f, 0.5f), 1e-4, "kick doubles at the drums end");
     CHECK_NEAR(peakOf(HCH, 1.0f, 0.5f, 0.5f), 2.0 * peakOf(HCH, 0.5f, 0.5f, 0.5f), 1e-4, "closed hat doubles at the metals end");
     const float c = peakOf(HCP, 0.5f, 0.5f, 0.5f);
-    CHECK_NEAR(peakOf(HCP, 0.0f, 0.5f, 0.5f), c, 1e-6, "clap unaffected by balance (0)");
-    CHECK_NEAR(peakOf(HCP, 1.0f, 0.5f, 0.5f), c, 1e-6, "clap unaffected by balance (1)");
+    // The clap reaches the snare output at -55 dB through the shared Q12, so balance moves it by that much.
+    CHECK_NEAR(peakOf(HCP, 0.0f, 0.5f, 0.5f), c, 1e-3 * c, "clap unaffected by balance (0), within -60 dB");
+    CHECK_NEAR(peakOf(HCP, 1.0f, 0.5f, 0.5f), c, 1e-3 * c, "clap unaffected by balance (1), within -60 dB");
 }
 
 TEST(test_accent)
@@ -1070,7 +1071,7 @@ TEST(test_oh_spec)
 TEST(test_cy_spec)
 {
     const auto x = renderBlock("metals", { { 0, "CY" } }, 2.0);
-    checkBlockDecay("cy", x, 278, 416, false);   // 419.5 ms with the real bus load: ledgered
+    checkBlockDecay("cy", x, 278, 416);
     const double d20 = envDecayMs(x, 44100), d40 = envDecayMs(x, 44100, -40.0);
     const std::vector<float> late(x.begin() + 22050, x.begin() + 26460);
     const double f = peakHz(late, 44100, 2000, 6000);
@@ -1130,7 +1131,7 @@ TEST(test_bd_dc_op)
 TEST(test_bd_spec)
 {
     const auto x = renderBlock("bd", { { 0, "BD" } }, 0.5);
-    checkBlockDecay("bd", x, 43, 65, false);   // untuned 41.6 ms: ledgered in Task 6
+    checkBlockDecay("bd", x, 43, 65);
     std::printf("     bd: ring %.1f Hz (recording 50.47)\n", peakHz(x, 44100, 30, 200));
 }
 
@@ -1185,7 +1186,7 @@ TEST(test_cp_dc_op)
 TEST(test_cp_spec)
 {
     const auto x = renderBlock("sdcp", { { 0, "CP" } }, 0.5, nullptr, nullptr, true);
-    checkBlockDecay("cp", x, 93, 139, false);   // untuned 72.2 ms: ledgered in Task 8
+    checkBlockDecay("cp", x, 93, 139);
     std::printf("     cp: peak %.0f Hz (recording 951)\n", peakHz(x, 44100, 500, 2000));
     const auto sdOut = renderBlock("sdcp", { { 0, "CP" } }, 0.5);
     std::printf("     cp on the snare's output: %.1f dB under the clap\n", 20 * std::log10(peakAbs(sdOut) / peakAbs(x) + 1e-30));

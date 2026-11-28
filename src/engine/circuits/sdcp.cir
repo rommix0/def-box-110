@@ -14,7 +14,7 @@ NOISE N q18 0
 R55 q18 nsd 33k
 R54 nsd 0 10k
 R79 nsd b12 100k
-Q12 k12 b12 0 NPN
+Q12 k12 b12 0 NPN bf=90   ; 2SC2603F, hFE 90-800: with C52 / R105, the snare tail
 C32 k12 0 470p
 
 * Snare envelope: Q14 charges C52 (check point 13) through R106; R105 / D9 into Q12. The noise appears on
@@ -23,8 +23,8 @@ R83 sd bq14 100k
 R84 bq14 b2 33k
 Q14 cq14 bq14 b2 PNP
 R106 cq14 e13 220
-C52 e13 0 1u
-R105 e13 v 15k
+C52 e13 0 1.2u     ; drawn 1u (electrolytic), +20%: tuned by ear (round 2: "decay too short")
+R105 e13 v 15.75k  ; drawn 15k, +5%: longer snare tail (-40 dB 117 -> 132 ms, recording 134)
 D9 v k12
 C33 v b13 3.3n
 R82 b2 b13 100k
@@ -79,10 +79,10 @@ R103 cpii bq15 68k
 R104 bq15 b2 33k
 Q15 cq15 bq15 b2 PNP
 R107 cq15 e11c 220
-C49 e11c 0 1u
+C49 e11c 0 1.2u     ; drawn 1u (electrolytic), +20%: a fuller clap tail
 R112 e11c p 33k
 D16 cq15 e12
-C50 e12 0 2.2u
+C50 e12 0 2.64u    ; drawn 2.2u (electrolytic), +20%: a fuller clap tail
 R113 e12 q 68k
 C51 q 0 22n
 D15 q k12
@@ -95,7 +95,7 @@ R128 r 0 33k
 C61 r k24 1.2n
 C63 r b24 1.2n
 R127 k24 b24 2.2meg
-Q24 k24 b24 0 NPN
+Q24 k24 b24 0 NPN bf=450   ; 2SC2603F, hFE 90-800: band-pass 1272 -> ~900 Hz (recording 951)
 R120 b2 k24 10k
 R121 k24 o121 33k
 C59 o121 out2 2.2n

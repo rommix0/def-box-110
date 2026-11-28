@@ -60,9 +60,9 @@ R15 bias 0 100k
 C2 bus h1 1n
 R8 h1 n5a 22k
 R11 n5a hat 82k
-C5 n5a a5a 3.3n
-C4 a5a hat 3.3n
-R12 a5a 0 560
+C5 n5a a5a 3.15n    ; drawn 3.3n, -4.5%: with C4 / R12, IC5a centre up so osc 1's 7th partial (7800 Hz) leads, as in the recordings
+C4 a5a hat 3.15n    ; drawn 3.3n, -4.5% (see C5)
+R12 a5a 0 532       ; drawn 560, -5% (see C5)
 X5A bias n5a hat OPAMP
 
 * IC5b: C3 / R24 in; R23 and the C9-C10 T (R16 to ground) as feedback.

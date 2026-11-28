@@ -8,8 +8,8 @@
 VB2 b2 0 6
 TRIG BD bd 0 6
 R68 bd a 68k
-C44 a 0 22n
-C46 a out 22n
+C44 a 0 24.2n      ; drawn 22n, +10%: tuned by ear (round 2: "too clicky"), softens the trigger edge
+C46 a out 19.8n    ; drawn 22n, -10%: tuned by ear (round 2: "too clicky"), a smaller thump
 R67 a l3 68k
 C41 l1 k10 33n
 R65 l1 0 68k
@@ -19,7 +19,7 @@ C39 l2 l3 33n
 R66 l3 0 68k
 C38 l3 b10 33n
 R69 k10 b10 2.2meg
-Q10 k10 b10 e10 NPN
+Q10 k10 b10 e10 NPN bf=500   ; 2SC2603F, hFE 90-800: ring 58 -> 52 Hz (recording 50), decay 40 -> 52 ms (54)
 R70 e10 0 470
 R87 b2 k10 10k
 C45 k10 o45 68n
