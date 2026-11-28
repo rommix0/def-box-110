@@ -1,0 +1,70 @@
+#pragma once
+#include <cmath>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace defbox {
+
+// Every circuit runs at this fixed rate; the engine resamples to the host rate.
+constexpr double kSimRate = 192000.0;
+
+// Replaces one part's value at load: R ohms, C farads, Q betaF, D saturation current, INV threshold volts.
+struct PartOverride { std::string name; double value; };
+
+// A small modified-nodal-analysis circuit solver for the voicing board's blocks.
+// Netlist: one element per line, '*' comment lines, ';' inline comments, SPICE value suffixes
+// f p n u k meg (a bare 'm' is rejected: on a schematic "2.2M" means mega, in SPICE it means milli).
+//   R<name> a b value            resistor
+//   C<name> a b value            capacitor (trapezoidal)
+//   D<name> anode cathode [D]    diode (Shockley)
+//   Q<name> c b e NPN|PNP        transistor (Ebers-Moll)
+//   V<name> plus minus volts     DC source; setSource() changes it
+//   X<name> inp inn out OPAMP    op-amp half: gain a0, one pole at gbw/a0, output held inside [vlo, vhi]
+//   .model NPN|PNP|D|OPAMP key=value ...   model parameters (is bf br | is n | a0 gbw vlo vhi)
+// Node 0 is ground. Each sample is solved by Newton's method, warm-started from the last.
+class Circuit {
+public:
+    // Parses, applies overrides and builds the solver at sample rate sr. Allocates. On failure returns false and
+    // sets *err to "line N: <reason>" (or "override <name>: ...").
+    bool load(std::string_view netlist, double sr = kSimRate, const std::vector<PartOverride>& ov = {}, std::string* err = nullptr);
+    void reset();                              // DC operating point (capacitors open), then history from it
+    void step();                               // one sample
+    double v(int node) const { return node > 0 ? x[node - 1] : 0.0; }
+    int node(std::string_view name) const;     // -1 if absent
+    int source(std::string_view name) const;   // V element (later also TRIG / NOISE); -1 if absent
+    void setSource(int idx, double volts, double frac = 0.0);
+    double value(std::string_view part) const; // after overrides; NaN if absent
+    bool dcConverged() const { return dcOk; }
+    long long iterations() const { return nIter; }
+    long long capHits() const { return nCap; }
+    int nodeCount() const { return (int)nodeNames.size(); }
+    const std::string& nodeName(int n) const { return nodeNames[n]; }
+
+private:
+    struct Res { std::string name; int a, b; double r; };
+    struct Cap { std::string name; int a, b; double c, geq = 0, v = 0, i = 0; };
+    struct Dio { std::string name; int a, k; double is = 2.5e-9, n = 1.75, vd = 0, isOv = -1; };
+    struct Bjt { std::string name; int c, b, e; double s; double is = 1e-14, bf = 200, br = 4, vbe = 0, vbc = 0, bfOv = -1; };
+    struct Src { std::string name; int p, m, row; double v; };
+    struct Amp { std::string name; int inp, inn, out, p, row; };
+
+    int nodeIndex(const std::string& name);    // creates
+    bool solve(bool dc, int maxIter);          // Newton; true if converged
+    void assemble(bool dc);
+    bool luSolve();
+
+    double h = 1.0 / kSimRate;
+    std::vector<std::string> nodeNames { "0" };
+    std::vector<Res> res; std::vector<Cap> cap; std::vector<Dio> dio; std::vector<Bjt> bjt;
+    std::vector<Src> src; std::vector<Amp> amp;
+    double ampA0 = 1e5, ampGbw = 3e6, ampLo = 0.7, ampHi = 5.3;
+    double vcritQ = 0, vcritD = 0;
+    int m = 0;                                 // unknowns
+    std::vector<double> g0, a, b, x, xn;       // constant matrix part, working matrix, rhs, solution, scratch
+    std::vector<int> piv;
+    bool dcOk = false;
+    long long nIter = 0, nCap = 0;
+};
+
+} // namespace defbox

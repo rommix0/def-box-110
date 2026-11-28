@@ -834,6 +834,150 @@ TEST(test_render_level_candidates)
     CHECK(std::filesystem::exists(dir / "levels_C.wav"), "level candidates written");
 }
 
+// ---------------------------------------------------------------- Circuit solver
+#include "Circuit.h"
+
+namespace {
+// Diode drop for V through R into a Shockley diode, by bisection.
+double shockleyVd(double V, double R, double is, double n)
+{
+    const double vt = 0.02585;
+    double lo = 0, hi = V;
+    for (int i = 0; i < 200; ++i) {
+        const double m = 0.5 * (lo + hi);
+        if ((V - m) / R - is * (std::exp(m / (n * vt)) - 1) > 0) lo = m; else hi = m;
+    }
+    return 0.5 * (lo + hi);
+}
+
+// Magnitude response at node `out` from a one-sample impulse on source `src` (amplitude amp): DFT over n samples.
+std::vector<double> impulseMag(Circuit& c, int src, int out, double amp, int n, const std::vector<double>& hz)
+{
+    c.reset();
+    const double v0 = c.v(out);
+    std::vector<double> y(n);
+    for (int i = 0; i < n; ++i) {
+        c.setSource(src, i == 0 ? amp : 0.0);
+        c.step();
+        y[i] = c.v(out) - v0;
+    }
+    std::vector<double> mag;
+    for (double f : hz) {
+        double re = 0, im = 0;
+        for (int i = 0; i < n; ++i) { re += y[i] * std::cos(2 * kPi * f * i / kSimRate); im -= y[i] * std::sin(2 * kPi * f * i / kSimRate); }
+        mag.push_back(std::sqrt(re * re + im * im) / amp);
+    }
+    return mag;
+}
+}
+
+TEST(test_circuit_parse_error)
+{
+    Circuit c;
+    std::string err;
+    CHECK(!c.load("R1 a 0 1k\nZ9 a b 3\n", kSimRate, {}, &err), "unknown element rejected");
+    CHECK(err.find("line 2") != std::string::npos, "error names the line: " + err);
+    Circuit d;
+    CHECK(!d.load("R1 a 0 2.2m\n", kSimRate, {}, &err), "bare m suffix rejected (use meg): " + err);
+    Circuit e;
+    CHECK(!e.load("R1 a 0 1k\n", kSimRate, { { "R9", 1.0 } }, &err), "override of a missing part rejected: " + err);
+}
+
+// V 0 -> 1 V at t = 0 into 1k / 1u: v(1 ms) = 1 - e^-1.
+TEST(test_circuit_rc_step)
+{
+    Circuit c;
+    CHECK(c.load("V1 in 0 0\nR1 in out 1k\nC1 out 0 1u\n"), "load");
+    c.reset();
+    c.setSource(c.source("V1"), 1.0);
+    for (int i = 0; i < 192; ++i) c.step();
+    CHECK_NEAR(c.v(c.node("out")), 1.0 - std::exp(-1.0), 0.001, "RC step at one tau");
+    CHECK_NEAR(c.value("R1"), 1000.0, 1e-9, "value() reads a part");
+}
+
+TEST(test_circuit_diode_dc)
+{
+    Circuit c;
+    CHECK(c.load("V1 a 0 5\nR1 a k 1k\nD1 k 0\n"), "load");
+    c.reset();
+    CHECK(c.dcConverged(), "DC converged");
+    CHECK_NEAR(c.v(c.node("k")), shockleyVd(5.0, 1000.0, 2.5e-9, 1.75), 1e-4, "diode drop");
+}
+
+// Vcc 9 V, divider 47k / 10k, Rc 4.7k, Re 1k (unbypassed), input through 10u from an ideal source.
+// Bias: solve Vth - Ib Rth - Vbe(Ic) - Ie Re = 0 with Vbe = Vt ln(Ic / Is), Ib = Ic / bf.
+// Gain: alpha Rc / (re + Re), re = Vt / Ie.
+TEST(test_circuit_ce_amp)
+{
+    Circuit c;
+    CHECK(c.load("V1 vcc 0 9\nR1 vcc b 47k\nR2 b 0 10k\nRC vcc c 4.7k\nRE e 0 1k\nQ1 c b e NPN\nVIN in 0 0\nCIN in b 10u\n"), "load");
+    c.reset();
+    CHECK(c.dcConverged(), "DC converged");
+    const double vt = 0.02585, is = 1e-14, bf = 200, vth = 9.0 * 10 / 57, rth = 47e3 * 10e3 / 57e3;
+    double lo = 1e-6, hi = 5e-3;
+    for (int i = 0; i < 200; ++i) {
+        const double ic = 0.5 * (lo + hi);
+        const double f = vth - ic / bf * rth - vt * std::log(ic / is) - ic * (1 + 1 / bf) * 1e3;
+        if (f > 0) lo = ic; else hi = ic;
+    }
+    const double ic = 0.5 * (lo + hi);
+    const double icMeas = (9.0 - c.v(c.node("c"))) / 4.7e3;
+    std::printf("     ce amp: Ic %.4f mA (closed form %.4f)\n", icMeas * 1e3, ic * 1e3);
+    CHECK_NEAR(icMeas, ic, 0.02 * ic, "bias within 2%");
+    const double ie = ic * (1 + 1 / bf), gain = bf / (bf + 1) * 4.7e3 / (vt / ie + 1e3);
+    // 1 mV, 1 kHz for 20 ms; amplitude over the last 10 ms.
+    const int src = c.source("VIN"), out = c.node("c");
+    const double vc0 = c.v(out);
+    double pk = 0;
+    for (int i = 0; i < 3840; ++i) {
+        c.setSource(src, 1e-3 * std::sin(2 * kPi * 1000.0 * i / kSimRate));
+        c.step();
+        if (i >= 1920) pk = std::max(pk, std::fabs(c.v(out) - vc0));
+    }
+    std::printf("     ce amp: gain %.3f (closed form %.3f)\n", pk / 1e-3, gain);
+    CHECK_NEAR(pk / 1e-3, gain, 0.02 * gain, "small-signal gain within 2%");
+}
+
+// IC5a's multiple-feedback band-pass: R8 22k in, R12 560 to ground, R11 82k feedback, C4 = C5 = 3.3n.
+// Equal C: f0 = 1 / (2 pi C) sqrt((R1 + R2) / (R1 R2 R3)), Q = 0.5 sqrt(R3 (R1 + R2) / (R1 R2)).
+TEST(test_circuit_mfb_bandpass)
+{
+    Circuit c;
+    // A near-ideal op-amp, so the closed form applies (the NJM4558 model's 3 MHz GBW pulls the centre
+    // about 2% lower; that shift is the real part's and stays in the voices).
+    CHECK(c.load(".model OPAMP a0=1e7 gbw=1e12 vlo=-10 vhi=10\nVIN in 0 0\nR8 in a 22k\nR12 a 0 560\nC4 a out 3.3n\nC5 a inv 3.3n\n"
+                 "R11 inv out 82k\nX1 0 inv out OPAMP\n"), "load");
+    const double r1 = 22e3, r2 = 560, r3 = 82e3, cc = 3.3e-9;
+    const double f0 = 1 / (2 * kPi * cc) * std::sqrt((r1 + r2) / (r1 * r2 * r3)), q = 0.5 * std::sqrt(r3 * (r1 + r2) / (r1 * r2));
+    std::vector<double> hz;
+    for (double f = 4000; f <= 11000; f += 5) hz.push_back(f);
+    const auto m = impulseMag(c, c.source("VIN"), c.node("out"), 1e-3, 19200, hz);
+    size_t k = 0;
+    for (size_t i = 0; i < m.size(); ++i) if (m[i] > m[k]) k = i;
+    const double half = m[k] / std::sqrt(2.0);
+    size_t a = k, b = k;
+    while (a > 0 && m[a] > half) --a;
+    while (b + 1 < m.size() && m[b] > half) ++b;
+    const double qMeas = hz[k] / (hz[b] - hz[a]);
+    std::printf("     mfb: centre %.0f Hz (closed form %.0f), Q %.2f (%.2f)\n", hz[k], f0, qMeas, q);
+    CHECK_NEAR(hz[k], f0, 0.01 * f0, "centre within 1%");
+    CHECK_NEAR(qMeas, q, 0.05 * q, "Q within 5%");
+}
+
+// A 6 V step through 1k into two anti-parallel diodes: Newton never hits its cap.
+TEST(test_circuit_newton_cap)
+{
+    Circuit c;
+    CHECK(c.load("V1 in 0 0\nR1 in a 1k\nD1 a 0\nD2 0 a\nC1 a 0 10n\n"), "load");
+    c.reset();
+    for (int i = 0; i < 1000; ++i) {
+        c.setSource(c.source("V1"), (i / 100) % 2 ? -6.0 : 6.0);
+        c.step();
+    }
+    CHECK(c.capHits() == 0, "no Newton cap hits (" + std::to_string(c.capHits()) + ")");
+    CHECK(std::isfinite(c.v(c.node("a"))) && std::fabs(c.v(c.node("a"))) < 1.0, "clipped below 1 V");
+}
+
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)
 TEST(test_render_wavs)
 {

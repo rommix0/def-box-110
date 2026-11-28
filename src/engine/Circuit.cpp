@@ -1,0 +1,382 @@
+#include "Circuit.h"
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <limits>
+#include <sstream>
+
+namespace defbox {
+
+namespace {
+constexpr double kVt = 0.02585;   // thermal voltage at about 27 C
+constexpr double kGmin = 1e-12;   // conductance from every node and across every junction (keeps DC solvable)
+constexpr int kMaxIter = 20;      // Newton iterations per sample
+constexpr double kTol = 1e-6;     // volts
+
+std::string lower(std::string s)
+{
+    for (auto& ch : s) ch = (char)std::tolower((unsigned char)ch);
+    return s;
+}
+
+bool parseValue(const std::string& t, double& v)
+{
+    const char* p = t.c_str();
+    char* end = nullptr;
+    v = std::strtod(p, &end);
+    if (end == p) return false;
+    const std::string rest = lower(end);
+    if (rest.empty()) return true;
+    if (rest == "f") v *= 1e-15;
+    else if (rest == "p") v *= 1e-12;
+    else if (rest == "n") v *= 1e-9;
+    else if (rest == "u") v *= 1e-6;
+    else if (rest == "k") v *= 1e3;
+    else if (rest == "meg") v *= 1e6;
+    else return false;                       // includes a bare "m": write "meg" or "u"
+    return true;
+}
+
+// SPICE's junction-voltage limiting: big forward steps are taken on a log scale.
+double pnjlim(double vnew, double vold, double vt, double vcrit)
+{
+    if (vnew > vcrit && std::fabs(vnew - vold) > 2 * vt) {
+        if (vold > 0) {
+            const double arg = 1 + (vnew - vold) / vt;
+            vnew = arg > 0 ? vold + vt * std::log(arg) : vcrit;
+        } else {
+            vnew = vt * std::log(vnew / vt);
+        }
+    }
+    return vnew;
+}
+
+double safeExp(double u) { return std::exp(std::min(u, 80.0)); }
+
+// Op-amp output limiter: linear inside 90% of the range, then a tanh knee into the rails (slope-continuous).
+void limiter(double vp, double lo, double hi, double& f, double& df)
+{
+    const double mid = 0.5 * (lo + hi), half = 0.5 * (hi - lo), k = 0.9;
+    const double u = (vp - mid) / half, au = std::fabs(u);
+    if (au < k) { f = vp; df = 1; return; }
+    const double t = std::tanh((au - k) / (1 - k));
+    f = mid + half * (u < 0 ? -1 : 1) * (k + (1 - k) * t);
+    df = 1 - t * t;
+}
+}
+
+int Circuit::nodeIndex(const std::string& name)
+{
+    if (name == "0") return 0;
+    for (size_t i = 1; i < nodeNames.size(); ++i) if (nodeNames[i] == name) return (int)i;
+    nodeNames.push_back(name);
+    return (int)nodeNames.size() - 1;
+}
+
+int Circuit::node(std::string_view name) const
+{
+    for (size_t i = 0; i < nodeNames.size(); ++i) if (nodeNames[i] == name) return (int)i;
+    return -1;
+}
+
+int Circuit::source(std::string_view name) const
+{
+    for (size_t i = 0; i < src.size(); ++i) if (src[i].name == name) return (int)i;
+    return -1;
+}
+
+double Circuit::value(std::string_view part) const
+{
+    for (auto& r : res) if (r.name == part) return r.r;
+    for (auto& c : cap) if (c.name == part) return c.c;
+    for (auto& q : bjt) if (q.name == part) return q.bf;
+    for (auto& d : dio) if (d.name == part) return d.is;
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
+bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOverride>& ov, std::string* err)
+{
+    *this = Circuit();
+    h = 1.0 / sr;
+    struct { double is = 1e-14, bf = 200, br = 4; } npn, pnp;
+    struct { double is = 2.5e-9, n = 1.75; } dm;
+    auto fail = [&](int line, const std::string& why) {
+        if (err) *err = "line " + std::to_string(line) + ": " + why;
+        return false;
+    };
+
+    std::istringstream in { std::string(netlist) };
+    std::string raw;
+    int lineNo = 0;
+    while (std::getline(in, raw)) {
+        ++lineNo;
+        if (const auto c = raw.find(';'); c != std::string::npos) raw.resize(c);
+        std::istringstream ls(raw);
+        std::vector<std::string> t;
+        for (std::string w; ls >> w;) t.push_back(w);
+        if (t.empty() || t[0][0] == '*') continue;
+        const std::string head = lower(t[0]);
+        if (head == ".model") {
+            if (t.size() < 2) return fail(lineNo, ".model needs a name");
+            const std::string name = t[1];
+            for (size_t i = 2; i < t.size(); ++i) {
+                const auto eq = t[i].find('=');
+                double v;
+                if (eq == std::string::npos || !parseValue(t[i].substr(eq + 1), v)) return fail(lineNo, "bad parameter " + t[i]);
+                const std::string k = lower(t[i].substr(0, eq));
+                bool ok = true;
+                if (name == "NPN" || name == "PNP") {
+                    auto& md = name == "NPN" ? npn : pnp;
+                    if (k == "is") md.is = v; else if (k == "bf") md.bf = v; else if (k == "br") md.br = v; else ok = false;
+                } else if (name == "D") {
+                    if (k == "is") dm.is = v; else if (k == "n") dm.n = v; else ok = false;
+                } else if (name == "OPAMP") {
+                    if (k == "a0") ampA0 = v; else if (k == "gbw") ampGbw = v; else if (k == "vlo") ampLo = v; else if (k == "vhi") ampHi = v; else ok = false;
+                } else return fail(lineNo, "unknown model " + name);
+                if (!ok) return fail(lineNo, "unknown parameter " + k + " for " + name);
+            }
+            continue;
+        }
+        const char kind = (char)std::toupper((unsigned char)t[0][0]);
+        double val = 0;
+        switch (kind) {
+        case 'R': case 'C':
+            if (t.size() != 4 || !parseValue(t[3], val) || val <= 0) return fail(lineNo, "expected " + std::string(1, kind) + "<name> a b value");
+            if (kind == 'R') res.push_back({ t[0], nodeIndex(t[1]), nodeIndex(t[2]), val });
+            else cap.push_back({ t[0], nodeIndex(t[1]), nodeIndex(t[2]), val });
+            break;
+        case 'D':
+            if ((t.size() != 3 && t.size() != 4) || (t.size() == 4 && t[3] != "D")) return fail(lineNo, "expected D<name> anode cathode [D]");
+            dio.push_back({ t[0], nodeIndex(t[1]), nodeIndex(t[2]) });
+            break;
+        case 'Q':
+            if (t.size() != 5 || (t[4] != "NPN" && t[4] != "PNP")) return fail(lineNo, "expected Q<name> c b e NPN|PNP");
+            bjt.push_back({ t[0], nodeIndex(t[1]), nodeIndex(t[2]), nodeIndex(t[3]), t[4] == "NPN" ? 1.0 : -1.0 });
+            break;
+        case 'V':
+            if (t.size() != 4 || !parseValue(t[3], val)) return fail(lineNo, "expected V<name> plus minus volts");
+            src.push_back({ t[0], nodeIndex(t[1]), nodeIndex(t[2]), -1, val });
+            break;
+        case 'X':
+            if (t.size() != 5 || t[4] != "OPAMP") return fail(lineNo, "expected X<name> inp inn out OPAMP");
+            amp.push_back({ t[0], nodeIndex(t[1]), nodeIndex(t[2]), nodeIndex(t[3]), nodeIndex("__pole_" + t[0]), -1 });
+            break;
+        default:
+            return fail(lineNo, "unknown element " + t[0]);
+        }
+    }
+
+    for (auto& q : bjt) { const auto& md = q.s > 0 ? npn : pnp; q.is = md.is; q.bf = md.bf; q.br = md.br; }
+    for (auto& d : dio) { d.is = dm.is; d.n = dm.n; }
+    for (const auto& o : ov) {
+        bool found = false;
+        for (auto& r : res) if (r.name == o.name) { r.r = o.value; found = true; }
+        for (auto& c : cap) if (c.name == o.name) { c.c = o.value; found = true; }
+        for (auto& q : bjt) if (q.name == o.name) { q.bf = o.value; found = true; }
+        for (auto& d : dio) if (d.name == o.name) { d.is = o.value; found = true; }
+        if (!found) { if (err) *err = "override " + o.name + ": no such part"; return false; }
+    }
+    // Op-amp pole: 1 S to ground with a capacitor sets the corner at gbw / a0; the gain stage drives it.
+    for (auto& p : amp) {
+        res.push_back({ p.name + ".pole_r", p.p, 0, 1.0 });
+        cap.push_back({ p.name + ".pole_c", p.p, 0, 1.0 / (2 * 3.14159265358979323846 * ampGbw / ampA0) });
+    }
+
+    const int nNodes = (int)nodeNames.size() - 1;
+    m = nNodes;
+    for (auto& s : src) s.row = m++;
+    for (auto& p : amp) p.row = m++;
+    for (auto& c : cap) c.geq = 2 * c.c / h;
+
+    // Constant part: resistors, gmin, source incidence, op-amp gain stages.
+    g0.assign((size_t)m * m, 0.0);
+    auto at = [&](int r, int c) -> double& { return g0[(size_t)r * m + c]; };
+    auto stampG = [&](int na, int nb, double g) {
+        if (na > 0) at(na - 1, na - 1) += g;
+        if (nb > 0) at(nb - 1, nb - 1) += g;
+        if (na > 0 && nb > 0) { at(na - 1, nb - 1) -= g; at(nb - 1, na - 1) -= g; }
+    };
+    for (int i = 0; i < nNodes; ++i) at(i, i) += kGmin;
+    for (auto& r : res) stampG(r.a, r.b, 1.0 / r.r);
+    for (auto& s : src) {
+        if (s.p > 0) { at(s.p - 1, s.row) += 1; at(s.row, s.p - 1) += 1; }
+        if (s.m > 0) { at(s.m - 1, s.row) -= 1; at(s.row, s.m - 1) -= 1; }
+    }
+    for (auto& p : amp) {
+        if (p.inp > 0) at(p.p - 1, p.inp - 1) -= ampA0;
+        if (p.inn > 0) at(p.p - 1, p.inn - 1) += ampA0;
+        if (p.out > 0) at(p.out - 1, p.row) += 1;   // the output branch current leaves the out node
+    }
+    a.assign((size_t)m * m, 0.0);
+    b.assign(m, 0.0);
+    x.assign(m, 0.0);
+    xn.assign(m, 0.0);
+    piv.assign(m, 0);
+    reset();
+    return true;
+}
+
+void Circuit::assemble(bool dc)
+{
+    a = g0;
+    std::fill(b.begin(), b.end(), 0.0);
+    auto at = [&](int r, int c) -> double& { return a[(size_t)r * m + c]; };
+    for (auto& s : src) b[s.row] = s.v;
+    if (!dc) {
+        for (auto& c : cap) {
+            const double ieq = c.geq * c.v + c.i;
+            if (c.a > 0) { at(c.a - 1, c.a - 1) += c.geq; b[c.a - 1] += ieq; }
+            if (c.b > 0) { at(c.b - 1, c.b - 1) += c.geq; b[c.b - 1] -= ieq; }
+            if (c.a > 0 && c.b > 0) { at(c.a - 1, c.b - 1) -= c.geq; at(c.b - 1, c.a - 1) -= c.geq; }
+        }
+    }
+    // Diodes, linearised at their (limited) junction voltages.
+    for (auto& d : dio) {
+        const double nvt = d.n * kVt, e = safeExp(d.vd / nvt);
+        const double id = d.is * (e - 1) + kGmin * d.vd, g = d.is * e / nvt + kGmin, ieq = id - g * d.vd;
+        if (d.a > 0) { at(d.a - 1, d.a - 1) += g; b[d.a - 1] -= ieq; }
+        if (d.k > 0) { at(d.k - 1, d.k - 1) += g; b[d.k - 1] += ieq; }
+        if (d.a > 0 && d.k > 0) { at(d.a - 1, d.k - 1) -= g; at(d.k - 1, d.a - 1) -= g; }
+    }
+    // Transistors: Ebers-Moll transport model in NPN form; for a PNP every junction voltage and current flips
+    // sign, and the node Jacobian comes out the same.
+    for (auto& q : bjt) {
+        const double ef = safeExp(q.vbe / kVt), er = safeExp(q.vbc / kVt);
+        const double iF = q.is * (ef - 1), iR = q.is * (er - 1);
+        const double gF = q.is * ef / kVt, gR = q.is * er / kVt;
+        const double ic = iF - iR * (1 + 1 / q.br) - kGmin * q.vbc;
+        const double ib = iF / q.bf + iR / q.br + kGmin * (q.vbe + q.vbc);
+        const double dIcBe = gF, dIcBc = -gR * (1 + 1 / q.br) - kGmin;
+        const double dIbBe = gF / q.bf + kGmin, dIbBc = gR / q.br + kGmin;
+        // Current into each terminal (from its node), and its derivative by (vb, vc, ve).
+        const int nd[3] = { q.c, q.b, q.e };
+        const double cur[3] = { q.s * ic, q.s * ib, -q.s * (ic + ib) };
+        const double jac[3][3] = {
+            { dIcBe + dIcBc, -dIcBc, -dIcBe },                                   // collector: d/dvb, d/dvc, d/dve
+            { dIbBe + dIbBc, -dIbBc, -dIbBe },                                   // base
+            { -(dIcBe + dIcBc + dIbBe + dIbBc), dIcBc + dIbBc, dIcBe + dIbBe },  // emitter
+        };
+        const int by[3] = { q.b, q.c, q.e };
+        const double vby[3] = { v(q.b), v(q.c), v(q.e) };
+        // Linearisation point in node voltages consistent with the limited junction voltages.
+        const double vbL = vby[0], vcL = vbL - q.s * q.vbc, veL = vbL - q.s * q.vbe;
+        const double vlin[3] = { vbL, vcL, veL };
+        for (int t = 0; t < 3; ++t) {
+            if (nd[t] <= 0) continue;
+            double rhs = cur[t];
+            for (int k = 0; k < 3; ++k) {
+                rhs -= jac[t][k] * vlin[k];
+                if (by[k] > 0) at(nd[t] - 1, by[k] - 1) += jac[t][k];
+            }
+            b[nd[t] - 1] -= rhs;
+        }
+        (void)vby;
+    }
+    // Op-amp outputs: v_out = limit(v_pole), linearised.
+    for (auto& p : amp) {
+        double f, df;
+        const double vp = v(p.p);
+        limiter(vp, ampLo, ampHi, f, df);
+        if (p.out > 0) at(p.row, p.out - 1) += 1;
+        at(p.row, p.p - 1) -= df;
+        b[p.row] = f - df * vp;
+    }
+}
+
+bool Circuit::luSolve()
+{
+    for (int k = 0; k < m; ++k) {
+        int p = k;
+        double best = std::fabs(a[(size_t)k * m + k]);
+        for (int r = k + 1; r < m; ++r) {
+            const double v2 = std::fabs(a[(size_t)r * m + k]);
+            if (v2 > best) { best = v2; p = r; }
+        }
+        if (best < 1e-300) return false;
+        if (p != k) {
+            for (int c = 0; c < m; ++c) std::swap(a[(size_t)k * m + c], a[(size_t)p * m + c]);
+            std::swap(b[k], b[p]);
+        }
+        const double inv = 1.0 / a[(size_t)k * m + k];
+        for (int r = k + 1; r < m; ++r) {
+            const double f = a[(size_t)r * m + k] * inv;
+            if (f == 0) continue;
+            for (int c = k + 1; c < m; ++c) a[(size_t)r * m + c] -= f * a[(size_t)k * m + c];
+            b[r] -= f * b[k];
+        }
+    }
+    for (int k = m - 1; k >= 0; --k) {
+        double s = b[k];
+        for (int c = k + 1; c < m; ++c) s -= a[(size_t)k * m + c] * xn[c];
+        xn[k] = s / a[(size_t)k * m + k];
+    }
+    return true;
+}
+
+bool Circuit::solve(bool dc, int maxIter)
+{
+    const int nNodes = (int)nodeNames.size() - 1;
+    for (int it = 0; it < maxIter; ++it) {
+        assemble(dc);
+        if (!luSolve()) return false;
+        double dx = 0;
+        for (int i = 0; i < nNodes; ++i) dx = std::max(dx, std::fabs(xn[i] - x[i]));
+        x = xn;
+        ++nIter;
+        bool limited = false;
+        for (auto& d : dio) {
+            const double nvt = d.n * kVt, vc = nvt * std::log(nvt / (1.41421356 * d.is));
+            const double vnew = v(d.a) - v(d.k), vl = pnjlim(vnew, d.vd, nvt, vc);
+            limited |= vl != vnew;
+            d.vd = vl;
+        }
+        for (auto& q : bjt) {
+            const double vc = kVt * std::log(kVt / (1.41421356 * q.is));
+            const double be = q.s * (v(q.b) - v(q.e)), bc = q.s * (v(q.b) - v(q.c));
+            const double beL = pnjlim(be, q.vbe, kVt, vc), bcL = pnjlim(bc, q.vbc, kVt, vc);
+            limited |= beL != be || bcL != bc;
+            q.vbe = beL; q.vbc = bcL;
+        }
+        if (dx < kTol && !limited) return true;
+    }
+    return false;
+}
+
+void Circuit::reset()
+{
+    std::fill(x.begin(), x.end(), 0.0);
+    for (auto& d : dio) d.vd = 0;
+    for (auto& q : bjt) q.vbe = q.vbc = 0;
+    dcOk = solve(true, 200);
+    if (!dcOk) {                                // source stepping
+        std::vector<double> full;
+        for (auto& s : src) full.push_back(s.v);
+        std::fill(x.begin(), x.end(), 0.0);
+        for (auto& d : dio) d.vd = 0;
+        for (auto& q : bjt) q.vbe = q.vbc = 0;
+        dcOk = true;
+        for (int k = 1; k <= 20 && dcOk; ++k) {
+            for (size_t i = 0; i < src.size(); ++i) src[i].v = full[i] * k / 20.0;
+            dcOk = solve(true, 200);
+        }
+        for (size_t i = 0; i < src.size(); ++i) src[i].v = full[i];
+    }
+    for (auto& c : cap) { c.v = v(c.a) - v(c.b); c.i = 0; }
+}
+
+void Circuit::step()
+{
+    if (!solve(false, kMaxIter)) ++nCap;
+    for (auto& c : cap) {
+        const double vn = v(c.a) - v(c.b);
+        c.i = c.geq * (vn - c.v) - c.i;
+        c.v = vn;
+    }
+}
+
+void Circuit::setSource(int idx, double volts, double /*frac*/)
+{
+    if (idx >= 0 && idx < (int)src.size()) src[idx].v = volts;
+}
+
+} // namespace defbox
