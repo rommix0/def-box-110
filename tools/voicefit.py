@@ -39,10 +39,34 @@ def biquad(x, kind, hz, q, sr=SR):
     return lfilter(b, [1, -2 * c / a0, (1 - al) / a0], x)
 
 
+def bandpass_matched(x, hz, q, sr=SR):
+    """Biquad::bandpassMatched: matched poles, numerator matched to the analog magnitude."""
+    w0 = 2 * np.pi * min(hz, 0.45 * sr) / sr
+    z = 1 / (2 * q)
+    e = np.exp(-z * w0)
+    d1 = 2 * e * (np.cos(np.sqrt(1 - z * z) * w0) if z <= 1 else np.cosh(np.sqrt(z * z - 1) * w0))
+    c1, c2 = -d1, e * e
+    A0, A1, A2 = (1 + c1 + c2) ** 2, (1 - c1 + c2) ** 2, -4 * c2
+    p1 = np.sin(w0 / 2) ** 2
+    p0 = 1 - p1
+    p2 = 4 * p0 * p1
+    xn = (sr / 2) / hz
+    hn = (xn / q) ** 2 / ((1 - xn * xn) ** 2 + (xn / q) ** 2)
+    B1 = A1 * hn
+    B2 = (A0 * p0 + A1 * p1 + A2 * p2 - B1 * p1) / p2
+    r, h = np.sqrt(max(0.0, B1 / 4 + B2)), np.sqrt(B1) / 2
+    b0, b2 = np.float32((h + r) / 2), np.float32((h - r) / 2)
+    b1 = -(b0 + b2)
+    return lfilter([b0, b1, b2], [1, np.float32(c1), np.float32(c2)], x)
+
+
 def onepole_hp(x, tau_ms, sr=SR):
-    rc = tau_ms * 1e-3
-    a = rc / (rc + 1 / sr)
-    return lfilter([a, -a], [1, -a], x)
+    """OnePoleHP: matched pole; zero-branch gain g matches the analog magnitude at Nyquist."""
+    a = np.exp(-1 / (tau_ms * 1e-3 * sr))
+    xn = np.pi * sr * tau_ms * 1e-3
+    g = np.float32(xn / np.sqrt(1 + xn * xn) * (1 + a) / 2)
+    a = np.float32(a)
+    return lfilter([g, -g], [1, -a], x)
 
 
 def onepole_lp(x, hz, sr=SR):
@@ -70,26 +94,29 @@ def register_bits(n):
 
 
 def noise_source(n, clock_hz=80000.0, sr=SR):
-    """NoiseSource::next() for n samples: +-1 steps at exact clock instants, polyBLEP, 1 sample latency."""
-    inc = clock_hz / sr
-    nclk = int(np.floor(n * inc))
-    k = np.arange(1, nclk + 1)
-    m = np.ceil(k / inc - 1e-9).astype(int)          # the call (1-based) in which clock k happens
-    keep = m <= n
-    k, m = k[keep], m[keep]
-    lev = np.where(register_bits(len(k)) > 0, 1.0, -1.0)
-    lev0 = 1.0                                         # Q18 of the seed
-    h = np.diff(np.concatenate([[lev0], lev]))
-    x = m - k / inc                                    # samples since the edge
-    # level after call j: that of the last clock with m <= j
-    L = np.concatenate([[lev0], lev])[np.searchsorted(m, np.arange(n + 1), side="right")]
-    now = np.zeros(n + 1)
-    np.add.at(now, m, -h * 0.5 * (1 - x) ** 2)
-    A = np.zeros(n + 1)
-    np.add.at(A, m, h * 0.5 * x * x)
-    H = L + now
-    H[0] = lev0
-    return H[:n] + A[1:n + 1]
+    """NoiseSource::next() for n samples: the register on a 2-ticks-per-clock grid, low-passed at 16 kHz
+    there (noise_lp), read at the host rate by linear interpolation (one tick of latency)."""
+    grid = 2.0 * clock_hz
+    step = grid / sr
+    m = np.arange(1, n + 1)
+    t = np.floor(m * step).astype(int)            # ticks done after call m
+    frac = m * step - t
+    J = int(t[-1]) + 1
+    nclk = J // 2 + 1
+    lev_k = np.concatenate([[1.0], np.where(register_bits(nclk) > 0, 1.0, -1.0)])  # level after k clocks
+    j = np.arange(1, J + 1)
+    y = noise_lp(lev_k[j // 2], grid)              # output after tick j
+    yfull = np.concatenate([[0.0], y])             # yfull[j]: after tick j (0 before any tick)
+    cur = yfull[t]
+    prev = np.where(t >= 1, yfull[np.maximum(t - 1, 0)], 0.0)
+    return prev + (cur - prev) * frac
+
+
+def noise_lp(x, sr):
+    """NoiseSource's 16 kHz 8th-order Butterworth (four RBJ low-passes), run on its internal grid."""
+    for q in (0.50980, 0.60134, 0.89998, 2.56292):
+        x = biquad(x, "lp", 16000.0, q, sr)
+    return x
 
 
 def square(n, period_ms, phase0, sr=SR):
@@ -103,27 +130,36 @@ def square(n, period_ms, phase0, sr=SR):
     return 4 / np.pi * out
 
 
-SOURCE_DEFAULTS = dict(periods=(0.88, 1.26, 3.28, 2.25), noise_hz=80000.0,
-                       hat_bp=(7200.0, 6.1), hat_hp=7234.0, cym_bp=(3480.0, 6.1), cym_hp=2192.0,
-                       hat_mix=(1, 1, 1, 1, 0.303), cym_mix=(1, 1, 1, 1, 0.303))
-_SRC = {}
+SOURCE_DEFAULTS = dict(periods=(0.8974, 1.2670, 3.3417, 2.1028), noise_hz=80000.0,
+                       hat_bp=(7840.8, 0.74203), hat_hp=7234.0, cym_bp=(3697.2, 1.6066), cym_hp=2192.0,
+                       hat_mix=(1, 1, 1, 1, 2.5017), cym_mix=(1, 1, 1, 1, 2.5017))
+_RAW = {}
+
+
+def _cached(key, make):
+    if key not in _RAW:
+        if len(_RAW) > 24:
+            _RAW.clear()
+        _RAW[key] = make()
+    return _RAW[key]
+
+
+def source_parts(n, sr, periods, noise_hz):
+    """The four oscillators and the register noise (each cached: the slow part)."""
+    o = [_cached(("sq", n, sr, ms, i), lambda ms=ms, i=i: square(n, ms, 0.25 * i, sr)) for i, ms in enumerate(periods)]
+    o.append(_cached(("nz", n, sr, noise_hz), lambda: noise_source(n, noise_hz, sr)))
+    return o
 
 
 def sources(n, sr=SR, **kw):
-    """Sources::next() for n samples -> (hat, cym, noise). Cached per parameter set."""
+    """Sources::next() for n samples -> (hat, cym, noise)."""
     p = dict(SOURCE_DEFAULTS, **kw)
-    key = (n, sr, repr(sorted(p.items())))
-    if key not in _SRC:
-        o = [square(n, ms, 0.25 * i, sr) for i, ms in enumerate(p["periods"])]
-        o.append(noise_source(n, p["noise_hz"], sr))
-        hat = sum(np.float32(w) * s for w, s in zip(p["hat_mix"], o))
-        cym = sum(np.float32(w) * s for w, s in zip(p["cym_mix"], o))
-        hat = biquad(onepole_hp(hat, 1000 / (2 * np.pi * p["hat_hp"]), sr), "bp", *p["hat_bp"], sr=sr)
-        cym = biquad(onepole_hp(cym, 1000 / (2 * np.pi * p["cym_hp"]), sr), "bp", *p["cym_bp"], sr=sr)
-        if len(_SRC) > 8:
-            _SRC.clear()
-        _SRC[key] = (hat, cym, biquad(biquad(o[4], "lp", 18000.0, 0.7071, sr), "lp", 18000.0, 0.7071, sr))
-    return _SRC[key]
+    o = source_parts(n, sr, p["periods"], p["noise_hz"])
+    hat = sum(np.float32(w) * s for w, s in zip(p["hat_mix"], o))
+    cym = sum(np.float32(w) * s for w, s in zip(p["cym_mix"], o))
+    hat = bandpass_matched(onepole_hp(hat, 1000 / (2 * np.pi * p["hat_hp"]), sr), *p["hat_bp"], sr=sr)
+    cym = bandpass_matched(onepole_hp(cym, 1000 / (2 * np.pi * p["cym_hp"]), sr), *p["cym_bp"], sr=sr)
+    return hat, cym, o[4]
 
 
 # ---------------------------------------------------------------- voices (Voices.h)
@@ -206,9 +242,73 @@ def snare(p, n=SR // 2, sr=SR):
     return finish([thump, tone, nz], lambda g, q: tone_mix * g[1] * q[1] + g[2] * q[2], drive, thump_mix, 1.0, sr=sr)
 
 
+def decay_env(n, tau_ms, peak=1.0, sr=SR):
+    """peak * k^j: an envelope set at sample 0 and multiplied by k after each sample (float32 k)."""
+    return peak * np.float32(np.exp(-1 / (tau_ms * 1e-3 * sr))) ** np.arange(n, dtype=np.float64)
+
+
+def tau_to_hz(ms):
+    return 1000.0 / (2 * np.pi * ms)
+
+
+METALS_N = {"ch": SR // 2, "oh": SR * 3 // 2, "cy": SR * 2}
+
+
+def metals_raw(p, which, n, sr=SR):
+    """Metals::next() before outGain, for a single CH, OH or CY hit at sample 0 (no choke involved)."""
+    (tau_ch, tau_oh, tau_cs, tau_l1, tau_l2, atk_ch, atk_oh, atk_cy, hp_hz, hpl_hz,
+     pk_oh, pk_cs, vca_g, gate, gate_l, mix_l, hat_bp_hz, hat_bp_q, cym_bp_hz, cym_bp_q, noise_mix,
+     w_l, thump_mix, rise, thump_lp_hz, thump_cap_ms, osc4_ms) = p
+    mix = (1, 1, 1, 1, noise_mix)
+    periods = SOURCE_DEFAULTS["periods"][:3] + (osc4_ms,)
+    hat, cym, _ = sources(max(METALS_N.values()), sr, hat_bp=(hat_bp_hz, hat_bp_q), cym_bp=(cym_bp_hz, cym_bp_q),
+                          hat_mix=mix, cym_mix=mix, periods=periods)
+    hat, cym = hat[:n], cym[:n]
+    if which == "ch":
+        a = onepole_lp(decay_env(n, tau_ch, 1.0, sr), tau_to_hz(atk_ch), sr)
+    elif which == "oh":
+        a = onepole_lp(decay_env(n, tau_oh, pk_oh, sr), tau_to_hz(atk_oh), sr)
+    else:
+        a = onepole_lp(decay_env(n, tau_cs, pk_cs, sr), tau_to_hz(atk_cy), sr)
+        a = a + np.float32(w_l) * decay_env(n, tau_l1, 1.0, sr)
+    vca = np.tanh(vca_g * np.maximum(0.0, a - gate)) / np.tanh(vca_g * (1 - gate))
+    pul = pulse(n, sr)
+    th = onepole_hp(onepole_lp(edge_level(pul, rise), thump_lp_hz, sr), thump_cap_ms, sr)
+    y = onepole_hp(hat * vca, hz_to_tau_ms(hp_hz), sr) + thump_mix * th
+    if which == "cy":
+        v2 = onepole_lp(decay_env(n, tau_l1, 1.0, sr), tau_to_hz(tau_l2), sr)
+        lg = np.maximum(0.0, v2 - gate_l) / (1 - gate_l)
+        y = y + mix_l * onepole_hp(cym * lg, hz_to_tau_ms(hpl_hz), sr)
+    return y
+
+
+def metals(p, which, sr=SR):
+    """Calibrated like Metals::prepare: a lone CH peaks at LEVEL within its first 0.4 s."""
+    gain = LEVEL / max(np.max(np.abs(metals_raw(p, "ch", int(0.4 * sr), sr))), 1e-9)
+    return gain * metals_raw(p, which, METALS_N[which], sr)
+
+
+def clap_voice(p, n=SR // 2, sr=SR):
+    bp_hz, bp_q, burst_ms, tail_ms, t2_ms, t3_ms, tail_level, vca_g, drive, attack_ms, first_level = p
+    s2 = int(np.floor(t2_ms * 1e-3 * sr + 0.5)); s3 = int(np.floor(t3_ms * 1e-3 * sr + 0.5))
+    j = np.arange(n)
+    last = np.where(j >= s3, s3, np.where(j >= s2, s2, 0))
+    kb = np.float32(np.exp(-1 / (burst_ms * 1e-3 * sr)))
+    burst = kb ** (j - last).astype(np.float64) * np.where(last == 0, np.float32(first_level), 1.0)
+    tail = np.where(j >= s3, tail_level * decay_env(n, tail_ms, 1.0, sr)[np.maximum(0, j - s3)], 0.0)
+    e = onepole_lp(burst + tail, tau_to_hz(attack_ms), sr)
+    vca = np.tanh(vca_g * e) / np.tanh(vca_g)
+    part = biquad(sources(n, sr)[2] * vca, "bp", bp_hz, bp_q, sr)
+    return finish([np.zeros(n), part], lambda g, q: g[1] * q[1], drive, 0.0, 1.0, sr=sr)
+
+
 # The constants in Voices.cpp, in each mirror's parameter order. Keep in sync when porting a fit.
 SHIPPED = {
     "bd": [50.372, 18.646, 0.6506, -0.19236, 368.48, 35.252, 5845.6, 3.5923, 288.71, 4.9952, -0.40993, 1.1047, 8.0571],
+    "metals": [22.49, 282.86, 19.113, 320.96, 160.55, 1.7658, 0.83401, 0.76226, 12918.0, 2346.8, 0.70715, 1.1517,
+               0.83548, 0.0024178, 0.24095, 0.34943, 7840.8, 0.74203, 3697.2, 1.6066, 2.5017, 0.24269, 0.20543,
+               1.5307, 19.197, 45.925, 2.1028],
+    "cp": [995.16, 2.6311, 1.8118, 52.464, 10.9, 21.961, 0.14167, 1.7716, 0.27192, 0.84217, 0.50151],
     "sd": [244.58, 9.339, 415.57, 26.141, 2.8118, 27.366, 1278.2, 16.308, 181.47, 1.6728, 0.39529, 0.10345, 0.20423, 1.7121],
 }
 
@@ -219,6 +319,10 @@ MIRRORS = {
     "sources_cym": lambda: sources(SR // 2)[1],
     "bd": lambda: kick(SHIPPED["bd"]),
     "sd": lambda: snare(SHIPPED["sd"]),
+    "ch": lambda: metals(SHIPPED["metals"], "ch"),
+    "oh": lambda: metals(SHIPPED["metals"], "oh"),
+    "cy": lambda: metals(SHIPPED["metals"], "cy"),
+    "cp": lambda: clap_voice(SHIPPED["cp"]),
 }
 
 # ---------------------------------------------------------------- fitting
@@ -264,6 +368,14 @@ def attack_env(x):
     return np.array([max(-60.0, 20 * np.log10(np.sqrt(np.mean(x[i:i + 44] ** 2)) + 1e-9)) for i in range(0, 44 * 16, 44)])
 
 
+def burst_env(x):
+    """1 ms broadband RMS (dB) over the first 30 ms (the clap's three bursts)."""
+    x = to16(x)
+    o = int(np.argmax(np.abs(x) > 0.05))
+    x = x[max(0, o - 44):]
+    return np.array([max(-60.0, 20 * np.log10(np.sqrt(np.mean(x[i:i + 44] ** 2)) + 1e-9)) for i in range(0, 44 * 31, 44)])
+
+
 _REFS = {}
 
 
@@ -301,9 +413,10 @@ def fit(name, maxiter=60, popsize=8):
 
     def obj(z):
         try:
-            return keyloss(fn(lo + z * (hi - lo)))
+            v = keyloss(fn(lo + z * (hi - lo)))
         except Exception:
             return 1e9
+        return float(v) if np.isfinite(v) else 1e9  # e.g. a silent render (no centroid)
 
     from scipy.optimize import differential_evolution
     z0 = np.clip((p0 - lo) / (hi - lo), 0, 1)
@@ -321,6 +434,10 @@ def fit(name, maxiter=60, popsize=8):
 
 def report(name, x):
     """Ours vs the recording, for each compare key the voice's render covers."""
+    if name == "metals":
+        for k in ("ch", "oh", "cy"):
+            report(k, metals(x, k))
+        return
     key = name if name in C.PAIRS else None
     if key is None:
         return
@@ -342,7 +459,50 @@ BOUNDS["sd"] = [  # tone Hz (238-258), tone tau, shape LP Hz, noise tau, attack 
     (20, 18000), (-3, 3), (0.1, 5), (0.1, 4), (-1.5, 1.5), (0.5, 4)]
 VOICES["bd"] = (kick, SHIPPED["bd"], lambda x: loss("bd", x)[0])
 VOICES["sd"] = (snare, SHIPPED["sd"], lambda x: loss("sd", x)[0])
+BOUNDS["metals"] = [  # tau CH, OH, CY short, CY long 1, CY long 2 (ms); attack CH, OH, CY (ms); HP Hz, long HP Hz;
+    # OH peak, CY short peak (x CH); VCA g; gate; long gate; long mix;
+    # source: IC5a Hz, Q, IC5b Hz, Q, noise weight on the bus (SourceParams defaults);
+    # long envelope into Q7 (R42), thump mix, thump rise, thump LP Hz, thump coupling ms
+    (3, 80), (100, 1500), (2, 200), (100, 2500), (2, 300), (0.05, 6), (0.05, 6), (0.05, 6), (300, 15000),
+    (500, 6000),  # long-part HP: C30 470p / R74 68k ~5 kHz; near Nyquist a one-pole differs by rate
+    (0.5, 1.5), (0.5, 1.5), (0.1, 5), (0, 0.6), (0, 0.6), (0.01, 3),
+    (6000, 9000), (0.5, 8), (2800, 4200), (0.5, 8), (0, 3), (0, 1.5), (-5, 5), (0.5, 4), (5, 2000), (0.2, 60),
+    (2.07, 2.43)]  # osc4 period ms (+-8%)
+BOUNDS["cp"] = [  # BP Hz, BP Q, burst tau ms, tail tau ms, CPI 2 ms, CPI 3 ms, tail level, VCA g, drive,
+    # attack ms, first burst level
+    (800, 1200), (0.5, 8), (0.3, 10), (5, 150), (10.85, 10.95), (21.95, 22.05), (0.005, 2), (0.1, 5), (0.1, 4),
+    (0.05, 4), (0.2, 1.5)]
+def window_peak(x, a, b, lo, hi):
+    """Strongest frequency in [lo, hi] Hz over a..b s after onset."""
+    x = np.asarray(x, float)
+    o = int(np.argmax(np.abs(x) > 0.05 * np.abs(x).max()))
+    y = x[o + int(a * SR):o + int(b * SR)]
+    S = np.abs(np.fft.rfft(y * np.hanning(len(y)), 1 << 16))
+    f = np.fft.rfftfreq(1 << 16, 1 / SR)
+    m = (f >= lo) & (f <= hi)
+    return f[m][np.argmax(S[m])]
+
+
+def metals_loss(p):
+    total = 0.0
+    for k in ("ch", "oh", "cy"):
+        x = metals(p, k)
+        v, m = loss(k, x, pitched=False)
+        total += v
+        if k == "cy":  # the cymbal's long tail: its -40 dB time and its late peak (3344 Hz)
+            total += 10 * abs(m["d40"] - ref("cy")["m"]["d40"]) / ref("cy")["m"]["d40"]
+            total += 10 * abs(m["sd20"] - ref("cy")["m"]["sd20"]) / ref("cy")["m"]["sd20"]
+            total += 20 * abs(window_peak(x, 0.5, 0.6, 2000, 6000) - 3344) / 3344
+        if k == "ch":  # the closed hat's peak over its first 100 ms (7798 Hz)
+            total += 20 * abs(window_peak(x, 0.0, 0.1, 4000, 12000) - 7798) / 7798
+    return total
+
+
+VOICES["metals"] = (lambda p: p, SHIPPED["metals"], metals_loss)
+VOICES["cp"] = (clap_voice, SHIPPED["cp"],
+               lambda x: loss("cp", x)[0] + 1.5 * np.sqrt(np.mean((burst_env(x) - burst_env(ref("cp")["x"])) ** 2)))
 
 if __name__ == "__main__":
-    for name in sys.argv[1:] or list(VOICES):
-        fit(name)
+    big = "--big" in sys.argv
+    for name in [a for a in sys.argv[1:] if not a.startswith("--")] or list(VOICES):
+        fit(name, maxiter=100 if big else 60, popsize=10 if big else 8)

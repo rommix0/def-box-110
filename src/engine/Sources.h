@@ -18,9 +18,12 @@ struct NoiseRegister {
     }
 };
 
-// The register's Q18 as a +-1 signal, clocked at clockHz (80 kHz RC oscillator) at exact
-// fractional instants, each edge band-limited with a polyBLEP. One sample of latency.
-// The bit sequence does not depend on the sample rate or the block size.
+// The register's Q18 as a +-1 signal clocked at clockHz (80 kHz RC oscillator), built on a fixed internal
+// grid of two ticks per clock (160 kHz) so every edge falls exactly on a tick, low-passed there at 16 kHz
+// (8th-order Butterworth), then read at the host rate by linear interpolation (one tick of latency).
+// The audible noise is therefore the same at every host rate (polyBLEP edges at the host rate rolled
+// the 8-16 kHz band off by an amount that depended on the rate), and the bit sequence does not depend
+// on the sample rate or the block size.
 class NoiseSource {
 public:
     void prepare(double sr, double clockHz);
@@ -30,9 +33,12 @@ public:
     uint32_t state() const { return reg.state; }
 
 private:
+    void tick();
     NoiseRegister reg;
-    double inc = 0, pos = 0;   // clocks per sample; clock phase
-    float level = 1, held = 1; // current level; the previous sample, still taking corrections
+    Biquad lp[4];
+    double step = 0, pos = 0;          // internal ticks per host sample; position within the current tick
+    float level = 1, prevY = 0, curY = 0;
+    int half = 0;                      // ticks since the last clock
     long long nClocks = 0;
 };
 
@@ -57,17 +63,27 @@ private:
 // - Both filters tap that same bus, each through a coupling cap that adds a high-pass:
 //   IC5a: R8 22 k + C2 1 nF (7.2 kHz), MFB band-pass C4/C5 3.3 nF, R11 82 k, R12 560: 7.2 kHz, Q 6.1.
 //   IC5b: R24 33 k + C3 2.2 nF (2.2 kHz), MFB band-pass C9/C10 6.8 nF, R23 82 k, R16 560: 3.5 kHz, Q 6.1.
+// Oscillator periods: osc 1-3 measured from the recordings' partials (osc1 1114.3 Hz: its 3rd-11th
+// odd harmonics are the recordings' 3343, 5572, 7800, 10029, 12258 Hz peaks; osc2 789.3 Hz: 3946,
+// 5525, 7103, 8682 Hz; osc3 299.3 Hz: an 898 Hz comb at 5388-8979 Hz). Osc4 could not be pinned from
+// the partials; its period is fitted (2.103 ms; at the manual's 2.25 ms its 21st harmonic made a 9.33 kHz
+// peak the recordings do not have).
+// The manual's own check points (0.87/1.22/3.15/2.15 ms) show the
+// real periods scatter by several percent.
+// The band-pass centres and Qs and the noise weight below are fitted to the hat and cymbal recordings
+// (tools/voicefit.py metals); the computed values were IC5a 7.2 kHz Q 6.1, IC5b 3.5 kHz Q 6.1, noise
+// 0.30. The recordings are much flatter above 8 kHz than a Q 6 filter allows.
 struct SourceParams {
-    double periodMs[4] = { 0.88, 1.26, 3.28, 2.25 };
+    double periodMs[4] = { 0.8974, 1.2670, 3.3417, 2.1028 };
     double noiseHz = 80000;
-    double hatBpHz = 7200, hatBpQ = 6.1, hatHpHz = 7234; // IC5a
-    double cymBpHz = 3480, cymBpQ = 6.1, cymHpHz = 2192; // IC5b
-    float hatMix[5] = { 1, 1, 1, 1, 0.303f };            // osc 1-4, noise -> IC5a input
-    float cymMix[5] = { 1, 1, 1, 1, 0.303f };            // the same bus -> IC5b input
+    double hatBpHz = 7840.8, hatBpQ = 0.74203, hatHpHz = 7234; // IC5a
+    double cymBpHz = 3697.2, cymBpQ = 1.6066, cymHpHz = 2192;  // IC5b
+    float hatMix[5] = { 1, 1, 1, 1, 2.5017f };               // osc 1-4, noise -> IC5a input
+    float cymMix[5] = { 1, 1, 1, 1, 2.5017f };               // the same bus -> IC5b input
 };
 
-// noise: the register's output low-passed at 18 kHz (4th order), so voices that use it raw (SD, CP)
-// get the same audible noise at every sample rate (unfiltered, 192 kHz would add 22-40 kHz energy).
+// noise: NoiseSource's 16 kHz-limited register noise, used by SD and CP directly and by the hats and
+// cymbal through the bus.
 struct SourceFrame { float hat, cym, noise; }; // IC5a out, IC5b out, noise
 
 // One instance feeds every voice that uses the source; call next() once per sample.
@@ -81,7 +97,7 @@ private:
     SourceParams params;
     SquareOsc osc[4];
     NoiseSource noise;
-    Biquad hatBp, cymBp, noiseLp1, noiseLp2;
+    Biquad hatBp, cymBp;
     OnePoleHP hatHp, cymHp;
 };
 

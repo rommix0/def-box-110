@@ -79,4 +79,46 @@ private:
     float env = 0, envK = 0;
 };
 
+// Hats and cymbal (one output). CH (Q1/C7), OH (Q2/C8) and the cymbal's short part (Q5/C17) charge
+// envelopes that sum into one swing VCA (Q7) on the IC5a signal, then the C22/C24 high-pass and
+// follower Q8. The cymbal's long envelope (D2/C18, follower Q6) reaches Q7 too (through R42) and,
+// via R45/C21, drives VCA Q9 on the IC5b signal. Each VCA conducts only above its diode's drop
+// (gate). A CH discharges the OH envelope (Q4/R19). Every hit's trigger pulse leaks in (thump).
+class Metals {
+public:
+    void prepare(double sr);
+    void trigger(bool ch, bool oh, bool cy);
+    float next(const SourceFrame& f);
+    void reset();
+    float ohEnv() const { return oh; } // for tests: the OH envelope (C8)
+
+private:
+    float vca(float a) const;
+    float ch = 0, oh = 0, cs = 0, l1 = 0;      // envelopes (CH, OH, CY short, CY long first stage)
+    float kCh = 0, kOh = 0, kCs = 0, kL1 = 0, kChoke = 0, vcaNorm = 1;
+    OnePoleLP atkCh, atkOh, atkCs, l2, thLp;     // attack followers; l2 = the C21 stage
+    OnePoleHP hp, hpL, thCap;
+    TriggerEdge edge;
+    int pulseLen = 44, pulseLeft = 0;
+    float outGain = 1;
+};
+
+// Hand clap: noise through the VCA, gated by a burst envelope recharged by each CPI pulse (the
+// first one weaker, as in the recording) and a tail envelope charged by CPII, smoothed by an attack,
+// then the Q24 band-pass (~1 kHz). No trigger thump (part 0 is 0).
+class Clap : public VoiceBase {
+public:
+    void prepare(double sr);
+    void trigger() { t = 0; }
+    float next(const SourceFrame& s) { const auto p = parts(s); return finish(core(p), p[0]); }
+    Parts parts(const SourceFrame&);
+    float core(const Parts& p) const { return partGain[1] * p[1]; }
+    void reset();
+
+private:
+    Biquad bp; OnePoleLP attack;
+    int t = -1, s2 = 0, s3 = 0;                  // samples since trigger (-1: idle); CPI pulses 2, 3
+    float burst = 0, tail = 0, kB = 0, kT = 0;
+};
+
 } // namespace defbox

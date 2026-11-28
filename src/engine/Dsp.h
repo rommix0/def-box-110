@@ -20,15 +20,21 @@ struct Biquad {
     void highpass(double sr, double hz, double q);
     void lowpass(double sr, double hz, double q);
     void bandpass(double sr, double hz, double q);
+    // Band-pass whose magnitude matches the analog filter up to Nyquist (matched poles; numerator set by
+    // a zero at DC and the analog magnitude at the centre and at Nyquist). For broad filters near the top
+    // of the band, where the bilinear RBJ design warps differently at each sample rate.
+    void bandpassMatched(double sr, double hz, double q);
     float process(float x) { const float y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
     void reset() { z1 = z2 = 0; }
 };
 
-// One-pole high-pass, like a coupling capacitor: tau = RC.
+// One-pole high-pass, like a coupling capacitor: tau = RC. Matched pole, and the zero branch's gain g set
+// so the magnitude at Nyquist equals the analog filter's: the corner and the top end stay put at every
+// sample rate (Def Box 55's form rolled a 7 kHz corner's top end off by 5.6 dB at 44.1 kHz).
 struct OnePoleHP {
-    float a = 0, xPrev = 0, y = 0;
+    float a = 0, g = 0, xPrev = 0, y = 0;
     void set(double sr, double tauMs);
-    float process(float x) { y = a * (y + x - xPrev); xPrev = x; return y; }
+    float process(float x) { y = a * y + g * (x - xPrev); xPrev = x; return y; }
     void reset() { xPrev = y = 0; }
 };
 

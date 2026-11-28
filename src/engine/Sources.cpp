@@ -37,7 +37,10 @@ float SquareOsc::next()
 
 void NoiseSource::prepare(double sr, double clockHz)
 {
-    inc = clockHz / sr;
+    const double grid = 2.0 * clockHz;
+    step = grid / sr;
+    constexpr double kButter8Q[4] = { 0.50980, 0.60134, 0.89998, 2.56292 };
+    for (int i = 0; i < 4; ++i) lp[i].lowpass(grid, 16000.0, kButter8Q[i]);
     reset();
 }
 
@@ -45,29 +48,27 @@ void NoiseSource::reset()
 {
     reg = {};
     pos = 0;
-    level = held = (reg.state >> 17) ? 1.0f : -1.0f;
+    level = (reg.state >> 17) ? 1.0f : -1.0f;
+    prevY = curY = 0;
+    half = 0;
     nClocks = 0;
+    for (auto& f : lp) f.reset();
+}
+
+void NoiseSource::tick()
+{
+    if (++half == 2) { half = 0; level = reg.clock() ? 1.0f : -1.0f; ++nClocks; }
+    float y = level;
+    for (auto& f : lp) y = f.process(y);
+    prevY = curY;
+    curY = y;
 }
 
 float NoiseSource::next()
 {
-    // Advance one sample. Every clock inside it is a step of height h at x samples before now;
-    // polyBLEP spreads it over the previous sample (held) and this one.
-    pos += inc;
-    float now = 0.0f; // corrections for this sample
-    while (pos >= 1.0) {
-        pos -= 1.0;
-        const float newLevel = reg.clock() ? 1.0f : -1.0f;
-        const float h = newLevel - level;
-        level = newLevel;
-        ++nClocks;
-        const float x = (float)(pos / inc); // 0..1: how long ago the edge was, in samples
-        held += h * 0.5f * x * x;
-        now -= h * 0.5f * (1.0f - x) * (1.0f - x);
-    }
-    const float out = held;
-    held = level + now;
-    return out;
+    pos += step;
+    while (pos >= 1.0) { pos -= 1.0; tick(); }
+    return prevY + (curY - prevY) * (float)pos;
 }
 
 void Sources::prepare(double sr, const SourceParams& p)
@@ -75,10 +76,8 @@ void Sources::prepare(double sr, const SourceParams& p)
     params = p;
     for (int i = 0; i < 4; ++i) { osc[i] = {}; osc[i].set(sr, p.periodMs[i], 0.25 * i); }
     noise.prepare(sr, p.noiseHz);
-    hatBp.bandpass(sr, p.hatBpHz, p.hatBpQ);
-    cymBp.bandpass(sr, p.cymBpHz, p.cymBpQ);
-    noiseLp1.lowpass(sr, 18000.0, 0.7071);
-    noiseLp2.lowpass(sr, 18000.0, 0.7071);
+    hatBp.bandpassMatched(sr, p.hatBpHz, p.hatBpQ); // broad and high: matched, so every rate sounds alike
+    cymBp.bandpassMatched(sr, p.cymBpHz, p.cymBpQ);
     hatHp.set(sr, 1000.0 / (2.0 * kPi * p.hatHpHz));
     cymHp.set(sr, 1000.0 / (2.0 * kPi * p.cymHpHz));
     reset();
@@ -88,7 +87,7 @@ void Sources::reset()
 {
     for (auto& o : osc) o.reset();
     noise.reset();
-    hatBp.reset(); cymBp.reset(); hatHp.reset(); cymHp.reset(); noiseLp1.reset(); noiseLp2.reset();
+    hatBp.reset(); cymBp.reset(); hatHp.reset(); cymHp.reset();
 }
 
 SourceFrame Sources::next()
@@ -98,7 +97,7 @@ SourceFrame Sources::next()
     o[4] = noise.next();
     float h = 0, c = 0;
     for (int i = 0; i < 5; ++i) { h += params.hatMix[i] * o[i]; c += params.cymMix[i] * o[i]; }
-    return { hatBp.process(hatHp.process(h)), cymBp.process(cymHp.process(c)), noiseLp2.process(noiseLp1.process(o[4])) };
+    return { hatBp.process(hatHp.process(h)), cymBp.process(cymHp.process(c)), o[4] };
 }
 
 } // namespace defbox
