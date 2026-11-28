@@ -1,22 +1,10 @@
 #pragma once
+#include "Blocks.h" // NoiseRegister (this file goes in Task 9)
 #include "Dsp.h"
 #include <cstdint>
 
 namespace defbox {
 
-// HD14006 18-bit shift register (IC3) with feedback Q18 XOR Q13 through the HD14070 (IC4).
-// Not maximal-length: the states form eight cycles of 32,767 steps (and one of 7), so at 80 kHz the
-// noise repeats every 0.41 s. Copied as is. Bit 0 = Q1 ... bit 17 = Q18.
-struct NoiseRegister {
-    static constexpr uint32_t kSeed = 0x3FFFF; // on a 32,767 cycle
-    uint32_t state = kSeed;
-    int clock() // one clock; returns the new Q18
-    {
-        const uint32_t fb = ((state >> 17) ^ (state >> 12)) & 1u;
-        state = ((state << 1) | fb) & 0x3FFFFu;
-        return (int)(state >> 17);
-    }
-};
 
 // The register's Q18 as a +-1 signal clocked at clockHz (80 kHz RC oscillator), built on a fixed internal
 // grid of two ticks per clock (160 kHz) so every edge falls exactly on a tick, low-passed there at 16 kHz

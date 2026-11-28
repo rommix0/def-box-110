@@ -26,8 +26,8 @@ struct PartOverride { std::string name; double value; };
 //   NOISE <name> plus minus                register output: a V source whose steps are band-limited
 //   INV <name> in out vdd=<V> [vth=<V>] [rout=<ohms>]   4069 gate: out = vdd while v(in) < vth (default vdd/2),
 //                                          else 0, through rout (default 400); the input draws no current
-// NOISE steps get a two-sample polyBLEP residual and therefore run one sample late. INV edges land in the sample
-// where the input crossed, and the sample is re-solved, so chains of gates switch within one sample.
+// NOISE steps get a two-sample polyBLEP residual and therefore run one sample late. A step in which an INV
+// switches is solved in two parts split at the crossing, so the gate edge is exactly timed.
 // Node 0 is ground. Each sample is solved by Newton's method, warm-started from the last.
 class Circuit {
 public:
@@ -68,6 +68,15 @@ private:
     std::vector<Res> res; std::vector<Cap> cap; std::vector<Dio> dio; std::vector<Bjt> bjt;
     std::vector<Src> src; std::vector<Amp> amp; std::vector<Inv> inv;
     bool invUpdate(bool atReset);          // true if a gate flipped
+    void flip(Inv& g);
+    int firstCrossing(double& frac) const;
+    void setH(double hh, bool backward);
+    bool be = false;                           // capacitors use backward Euler (the sub-step after an edge)
+    void capUpdate();
+    void saveState();
+    void restoreState();
+    std::vector<double> xSave, jSave;
+    std::vector<char> flipped;                 // gates already switched in the current edge
     double ampA0 = 1e5, ampGbw = 3e6, ampLo = 0.7, ampHi = 5.3;
     double vcritQ = 0, vcritD = 0;
     int m = 0;                                 // unknowns

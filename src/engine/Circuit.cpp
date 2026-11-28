@@ -158,7 +158,7 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
             }
             if (vdd <= 0) return fail(lineNo, "INV needs vdd=<V>");
             const int drive = nodeIndex("__inv_" + t[1]);
-            src.push_back({ "__inv_" + t[1], drive, 0, -1, vdd, true });
+            src.push_back({ "__inv_" + t[1], drive, 0, -1, vdd, false });
             res.push_back({ t[1] + ".rout", drive, nodeIndex(t[3]), rout });
             inv.push_back({ t[1], nodeIndex(t[2]), (int)src.size() - 1, vdd, vth > 0 ? vth : vdd / 2 });
             continue;
@@ -237,6 +237,9 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
     b.assign(m, 0.0);
     x.assign(m, 0.0);
     xn.assign(m, 0.0);
+    xSave.assign(m, 0.0);
+    jSave.assign(dio.size() + 2 * bjt.size(), 0.0);
+    flipped.assign(inv.size(), 0);
     piv.assign(m, 0);
     reset();
     return true;
@@ -250,7 +253,7 @@ void Circuit::assemble(bool dc)
     for (auto& s : src) b[s.row] = s.v;
     if (!dc) {
         for (auto& c : cap) {
-            const double ieq = c.geq * c.v + c.i;
+            const double ieq = be ? c.geq * c.v : c.geq * c.v + c.i;
             if (c.a > 0) { at(c.a - 1, c.a - 1) += c.geq; b[c.a - 1] += ieq; }
             if (c.b > 0) { at(c.b - 1, c.b - 1) += c.geq; b[c.b - 1] -= ieq; }
             if (c.a > 0 && c.b > 0) { at(c.a - 1, c.b - 1) -= c.geq; at(c.b - 1, c.a - 1) -= c.geq; }
@@ -368,46 +371,88 @@ bool Circuit::solve(bool dc, int maxIter)
     return false;
 }
 
-// 4069 gates: a gate whose output disagrees with its input flips. In a step the edge goes into the sample just
-// solved, band-limited from where the input crossed the threshold since the last sample (the pre-edge half of
-// the residual is lost), and the caller re-solves that sample, so a chain of gates settles within one sample as
-// the real (nanosecond) gates do. At reset there's no time axis: one gate flips per pass, at once.
-bool Circuit::invUpdate(bool atReset)
+// 4069 gates at reset (no time axis): one disagreeing gate flips per pass.
+bool Circuit::invUpdate(bool /*atReset*/)
 {
-    bool flipped = false;
     for (auto& g : inv) {
+        if ((v(g.in) < g.vth) == g.high) continue;
+        flip(g);
+        return true;
+    }
+    return false;
+}
+
+void Circuit::flip(Inv& g)
+{
+    g.high = !g.high;
+    src[g.src].v = src[g.src].level = g.high ? g.vdd : 0.0;
+}
+
+// The disagreeing gate whose input crossed its threshold earliest in the step just solved; frac is how far
+// before the step's end (0-1). -1 if every gate agrees. A gate that disagrees without a crossing gets the end.
+int Circuit::firstCrossing(double& frac) const
+{
+    int best = -1;
+    frac = -1;
+    for (size_t i = 0; i < inv.size(); ++i) {
+        const auto& g = inv[i];
         const double vin = v(g.in);
         if ((vin < g.vth) == g.high) continue;
-        g.high = !g.high;
-        flipped = true;
-        auto& s = src[g.src];
-        const double target = g.high ? g.vdd : 0.0;
-        if (atReset) { s.v = s.level = target; s.corr = 0; return true; }
-        double frac = 0;
-        if ((g.vinPrev < g.vth) != (vin < g.vth) && vin != g.vinPrev)
-            frac = std::clamp((vin - g.vth) / (vin - g.vinPrev), 0.0, 0.999);
-        const double d = target - s.level;
-        s.v = target - d * (1 - frac) * (1 - frac) / 2;
-        s.corr = 0;
-        s.level = target;
+        double f = 1e-4;                       // no crossing seen (two edges in one sample): at the step's end
+        if ((g.vinPrev < g.vth) != (vin < g.vth) && vin != g.vinPrev) f = (vin - g.vth) / (vin - g.vinPrev);
+        if (f > frac) { frac = f; best = (int)i; }
     }
-    return flipped;
+    return best;
+}
+
+// Sub-step length hh; backward Euler (after a discontinuity, where the trapezoidal rule would average in the
+// capacitor current from before the jump) or trapezoidal.
+void Circuit::setH(double hh, bool backward)
+{
+    be = backward;
+    for (auto& c : cap) c.geq = (be ? 1 : 2) * c.c / hh;
+}
+
+void Circuit::capUpdate()
+{
+    for (auto& c : cap) {
+        const double vn = v(c.a) - v(c.b);
+        c.i = be ? c.geq * (vn - c.v) : c.geq * (vn - c.v) - c.i;
+        c.v = vn;
+    }
+}
+
+void Circuit::saveState()
+{
+    xSave = x;
+    for (size_t i = 0; i < dio.size(); ++i) jSave[i] = dio[i].vd;
+    for (size_t i = 0; i < bjt.size(); ++i) { jSave[dio.size() + 2 * i] = bjt[i].vbe; jSave[dio.size() + 2 * i + 1] = bjt[i].vbc; }
+}
+
+void Circuit::restoreState()
+{
+    x = xSave;
+    for (size_t i = 0; i < dio.size(); ++i) dio[i].vd = jSave[i];
+    for (size_t i = 0; i < bjt.size(); ++i) { bjt[i].vbe = jSave[dio.size() + 2 * i]; bjt[i].vbc = jSave[dio.size() + 2 * i + 1]; }
 }
 
 void Circuit::reset()
 {
-    for (auto& g : inv) { g.high = true; src[g.src].v = g.vdd; }
-    for (auto& s : src) { s.level = s.v; s.corr = 0; }
-    std::fill(x.begin(), x.end(), 0.0);
-    for (auto& d : dio) d.vd = 0;
-    for (auto& q : bjt) q.vbe = q.vbc = 0;
+    for (auto& s : src) if (s.blep) { s.v = s.level; s.corr = 0; }   // a NOISE source starts at its set level
+    for (auto& g : inv) { g.high = true; src[g.src].v = src[g.src].level = g.vdd; }
+    // Op-amps start mid-rail: from 0 V their limiter would start saturated, with no slope for Newton to follow.
+    auto start = [&] {
+        std::fill(x.begin(), x.end(), 0.0);
+        for (auto& p : amp) { x[p.p - 1] = 0.5 * (ampLo + ampHi); if (p.out > 0) x[p.out - 1] = x[p.p - 1]; }
+        for (auto& d : dio) d.vd = 0;
+        for (auto& q : bjt) q.vbe = q.vbc = 0;
+    };
+    start();
     dcOk = solve(true, 200);
     if (!dcOk) {                                // source stepping
         std::vector<double> full;
         for (auto& s : src) full.push_back(s.v);
-        std::fill(x.begin(), x.end(), 0.0);
-        for (auto& d : dio) d.vd = 0;
-        for (auto& q : bjt) q.vbe = q.vbc = 0;
+        start();
         dcOk = true;
         for (int k = 1; k <= 20 && dcOk; ++k) {
             for (size_t i = 0; i < src.size(); ++i) src[i].v = full[i] * k / 20.0;
@@ -421,16 +466,53 @@ void Circuit::reset()
     for (auto& c : cap) { c.v = v(c.a) - v(c.b); c.i = 0; }
 }
 
+// A 4069 gate switches in nanoseconds. A step in which gates switch is cut at each crossing (found by linear
+// interpolation of the gate's input), in time order, so the circuit sees exactly timed edges and its own filters
+// do the band-limiting. At each edge the chain of gates it sets off settles at that instant, and the trapezoidal
+// rule restarts from the capacitor currents just after the jump.
 void Circuit::step()
 {
-    if (!solve(false, kMaxIter)) ++nCap;
-    for (int pass = 0; pass < 4 && invUpdate(false); ++pass)
+    if (inv.empty()) {
         if (!solve(false, kMaxIter)) ++nCap;
-    for (auto& g : inv) g.vinPrev = v(g.in);
-    for (auto& c : cap) {
-        const double vn = v(c.a) - v(c.b);
-        c.i = c.geq * (vn - c.v) - c.i;
-        c.v = vn;
+        capUpdate();
+    } else {
+        double left = 1.0;                       // part of the sample still to solve
+        for (int event = 0; event <= (int)inv.size() + 1; ++event) {
+            saveState();
+            setH(h * left, false);
+            if (!solve(false, kMaxIter)) ++nCap;
+            double f;
+            const int gi = firstCrossing(f);
+            if (gi < 0 || event == (int)inv.size() + 1) { capUpdate(); break; }
+            f = std::clamp(f, 1e-4, 1 - 1e-4);
+            restoreState();
+            setH(h * left * (1 - f), false);
+            if (!solve(false, kMaxIter)) ++nCap;
+            capUpdate();
+            for (auto& g : inv) g.vinPrev = v(g.in);
+            // The chain settles at the edge's instant: a vanishing backward-Euler step holds every capacitor; a
+            // gate flipped in this edge can't flip back (its input sits right at its threshold).
+            std::fill(flipped.begin(), flipped.end(), 0);
+            flip(inv[gi]);
+            flipped[gi] = 1;
+            setH(h * 1e-6, true);
+            saveState();
+            for (size_t pass = 0; pass <= inv.size(); ++pass) {
+                if (!solve(false, kMaxIter)) ++nCap;
+                int next = -1;
+                for (size_t k = 0; k < inv.size() && next < 0; ++k)
+                    if (!flipped[k] && (v(inv[k].in) < inv[k].vth) != inv[k].high) next = (int)k;
+                if (next < 0) break;
+                flip(inv[next]);
+                flipped[next] = 1;
+                restoreState();
+            }
+            for (auto& c : cap) c.i = c.geq * (v(c.a) - v(c.b) - c.v);
+            restoreState();
+            left *= f;
+        }
+        setH(h, false);
+        for (auto& g : inv) g.vinPrev = v(g.in);
     }
     for (auto& s : src) if (s.blep) { s.v = s.level + s.corr; s.corr = 0; }
 }

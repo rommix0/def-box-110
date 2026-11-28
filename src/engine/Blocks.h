@@ -1,0 +1,51 @@
+#pragma once
+#include "Circuit.h"
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace defbox {
+
+// HD14006 18-bit shift register (IC3) with feedback Q18 XOR Q13 through the HD14070 (IC4).
+// Not maximal-length: the states form eight cycles of 32,767 steps (and one of 7), so at 80 kHz the
+// noise repeats every 0.41 s. Copied as is. Bit 0 = Q1 ... bit 17 = Q18.
+struct NoiseRegister {
+    static constexpr uint32_t kSeed = 0x3FFFF; // on a 32,767 cycle
+    uint32_t state = kSeed;
+    int clock() // one clock; returns the new Q18
+    {
+        const uint32_t fb = ((state >> 17) ^ (state >> 12)) & 1u;
+        state = ((state << 1) | fb) & 0x3FFFFu;
+        return (int)(state >> 17);
+    }
+};
+
+// One clock of the register this sample: the new Q18 level and how far (0-1 of a sample) before this sample's
+// time it switched. Blocks with their own NOISE element copy it.
+struct NoiseEdge { bool fired = false; double volts = 0, frac = 0; };
+
+// The cymbal source block (sources.cir) plus the noise register that drives its NOISE element.
+class SourcesBlock {
+public:
+    static constexpr double kClockHz = 80000.0, kRail = 6.0;
+    bool prepare(const std::vector<PartOverride>& ov = {}, std::string* err = nullptr);
+    void reset();
+    void step();                                   // one kSimRate sample: clocks the register, steps the circuit
+    double hat() const { return c.v(nHat); }       // IC5a output, volts
+    double cym() const { return c.v(nCym); }       // IC5b output, volts
+    NoiseEdge edge() const { return lastEdge; }
+    double noiseLevel() const { return level; }    // Q18 now, volts
+    const Circuit& circuit() const { return c; }
+    uint32_t registerState() const { return reg.state; }
+    long long clocks() const { return nClocks; }
+
+private:
+    Circuit c;
+    NoiseRegister reg;
+    int nHat = -1, nCym = -1, noiseSrc = -1;
+    double phase = 0, level = 0;
+    NoiseEdge lastEdge;
+    long long nClocks = 0;
+};
+
+} // namespace defbox

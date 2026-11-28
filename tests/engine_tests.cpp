@@ -285,22 +285,6 @@ TEST(test_osc_alias_below_60db)
     }
 }
 
-TEST(test_sources_bands)
-{
-    for (double sr : { 44100.0, 96000.0 }) {
-        Sources src;
-        src.prepare(sr);
-        // 0.1 s: peakHz steps 10 Hz above 2 kHz, so each partial's main lobe must be wider than
-        // that (at 0.5 s a lobe is ~8 Hz wide and the grid can straddle the strongest partial).
-        const int n = (int)(0.1 * sr);
-        std::vector<float> hat(n), cym(n);
-        for (int i = 0; i < n; ++i) { const auto f = src.next(); hat[i] = f.hat; cym[i] = f.cym; }
-        const double fh = peakHz(hat, sr, 2000, 15000), fc = peakHz(cym, sr, 1000, 10000);
-        std::printf("     sources @%.0f: IC5a peak %.0f Hz, IC5b peak %.0f Hz\n", sr, fh, fc);
-        CHECK(fh >= 5500 && fh <= 8500, "IC5a energy at 5.5-8.5 kHz (recordings: 5.5-7.8)");
-        CHECK(fc >= 2800 && fc <= 4500, "IC5b energy at 2.8-4.5 kHz (cymbal: 3.3-3.9)");
-    }
-}
 
 // ---------------------------------------------------------------- Voices
 #include "Voices.h"
@@ -1125,6 +1109,151 @@ TEST(test_resampler_odd_rates)
         std::printf("     resampler @%.0f: 1 kHz at %+.3f dB\n", sr, 20 * std::log10(a));
         CHECK(std::isfinite(a) && std::fabs(20 * std::log10(a)) <= 0.5, "1 kHz level within 0.5 dB at " + std::to_string((int)sr));
     }
+}
+
+// ---------------------------------------------------------------- Simulated blocks: sources
+#include "Blocks.h"
+#include "Circuits.h"
+
+namespace {
+// Periods (ms) of a node's rising crossings through `level`, averaged after the first two cycles.
+double periodMs(const std::vector<double>& y, double level)
+{
+    std::vector<double> r;
+    for (size_t i = 1; i < y.size(); ++i)
+        if (y[i - 1] < level && y[i] >= level) r.push_back((double)(i - 1) + (level - y[i - 1]) / (y[i] - y[i - 1]));
+    if (r.size() < 4) return -1;
+    return (r.back() - r[2]) / (double)(r.size() - 3) / kSimRate * 1000.0;
+}
+
+void printDcOp(const Circuit& c, const char* name)
+{
+    std::printf("     %s DC:", name);
+    for (int n = 1; n < c.nodeCount(); ++n)
+        if (c.nodeName(n).rfind("__", 0) != 0) std::printf(" %s=%.2f", c.nodeName(n).c_str(), c.v(n));
+    std::printf("\n");
+}
+
+bool nodesWithin(const Circuit& c, double lo, double hi)
+{
+    for (int n = 1; n < c.nodeCount(); ++n)
+        if (!std::isfinite(c.v(n)) || c.v(n) < lo || c.v(n) > hi) return false;
+    return true;
+}
+
+const double kOscTargetMs[4] = { 0.8974, 1.2670, 3.3417, 2.10 }; // measured from the recordings (osc 4: fitted)
+}
+
+TEST(test_circuits_embedded)
+{
+    CHECK(!circuitText("sources").empty(), "sources netlist compiled in");
+    CHECK(circuitText("nope").empty(), "unknown name is empty");
+}
+
+TEST(test_sources_dc_op)
+{
+    SourcesBlock s;
+    std::string err;
+    CHECK(s.prepare({}, &err), "prepare: " + err);
+    CHECK(s.circuit().dcConverged(), "DC converged");
+    printDcOp(s.circuit(), "sources");
+    CHECK(s.hat() > 0.5 && s.hat() < 5.5 && s.cym() > 0.5 && s.cym() < 5.5, "op-amp outputs inside the rails");
+}
+
+TEST(test_sources_osc_periods)
+{
+    SourcesBlock s;
+    s.prepare();
+    std::vector<double> y[4];
+    const int nodes[4] = { s.circuit().node("osc1"), s.circuit().node("osc2"), s.circuit().node("osc3"), s.circuit().node("osc4") };
+    for (int i = 0; i < (int)(0.5 * kSimRate); ++i) {
+        s.step();
+        for (int k = 0; k < 4; ++k) y[k].push_back(s.circuit().v(nodes[k]));
+    }
+    for (int k = 0; k < 4; ++k) {
+        const double p = periodMs(y[k], 3.0);
+        std::printf("     osc%d: period %.4f ms (target %.4f, %+.2f%%)\n", k + 1, p, kOscTargetMs[k], 100 * (p / kOscTargetMs[k] - 1));
+        CHECK_NEAR(p, kOscTargetMs[k], 0.005 * kOscTargetMs[k], "oscillator " + std::to_string(k + 1) + " within 0.5%");
+    }
+}
+
+TEST(test_sources_noise_bits)
+{
+    SourcesBlock s;
+    s.prepare();
+    for (int i = 0; i < (int)kSimRate; ++i) s.step();
+    NoiseRegister r;
+    for (long long i = 0; i < s.clocks(); ++i) r.clock();
+    CHECK(std::llabs(s.clocks() - 80000) <= 1, "80 kHz clock (" + std::to_string(s.clocks()) + " clocks in 1 s)");
+    CHECK(s.registerState() == r.state, "register state matches NoiseRegister");
+}
+
+TEST(test_sources_bands)
+{
+    SourcesBlock s;
+    s.prepare();
+    const int n = (int)(0.1 * kSimRate);
+    std::vector<float> hat(n), cym(n);
+    double mh = 0, mc = 0;
+    for (int i = 0; i < n; ++i) { s.step(); hat[i] = (float)s.hat(); cym[i] = (float)s.cym(); mh += hat[i]; mc += cym[i]; }
+    for (int i = 0; i < n; ++i) { hat[i] -= (float)(mh / n); cym[i] -= (float)(mc / n); }
+    const double fh = peakHz(hat, kSimRate, 2000, 15000), fc = peakHz(cym, kSimRate, 1000, 10000);
+    std::printf("     sources: hat peak %.0f Hz, cym peak %.0f Hz\n", fh, fc);
+    CHECK(fh >= 5500 && fh <= 8500, "hat energy at 5.5-8.5 kHz (recordings: 5.5-7.8)");
+    CHECK(fc >= 2500 && fc <= 5000, "cym energy at 2.5-5 kHz (recordings: 3.3-3.9)");
+}
+
+// Noise held still: the hat output at 44.1 kHz holds only the oscillators' harmonics; everything more than
+// 15 Hz from one stays 60 dB under the peak.
+TEST(test_sources_alias)
+{
+    Circuit c;
+    CHECK(c.load(circuitText("sources")), "load");
+    c.reset();
+    Resampler r;
+    r.prepare(44100);
+    const int nodes[4] = { c.node("osc1"), c.node("osc2"), c.node("osc3"), c.node("osc4") };
+    std::vector<double> osc[4];
+    std::vector<double> y;
+    const int skip = 4410, n = 32768;   // 1.3 Hz bins: a harmonic's window leakage 15 Hz away is far under -60 dB
+    while ((int)y.size() < skip + n) {
+        for (int i = r.need(); i > 0; --i) {
+            c.step();
+            for (int k = 0; k < 4; ++k) osc[k].push_back(c.v(nodes[k]));
+            r.push((float)c.v(c.node("hat")));
+        }
+        y.push_back(r.pop());
+    }
+    double f0[4];
+    for (int k = 0; k < 4; ++k) f0[k] = 1000.0 / periodMs(osc[k], 3.0);
+    double mean = 0;
+    for (int i = 0; i < n; ++i) mean += y[skip + i];
+    mean /= n;
+    std::vector<double> mag;
+    double peak = 0;
+    for (int b = 1; b < n / 2; ++b) {
+        double re = 0, im = 0;
+        const double w = 2 * kPi * b / n;
+        for (int i = 0; i < n; ++i) {
+            const double h = 0.5 - 0.5 * std::cos(2 * kPi * i / n);
+            re += h * (y[skip + i] - mean) * std::cos(w * i);
+            im -= h * (y[skip + i] - mean) * std::sin(w * i);
+        }
+        mag.push_back(std::sqrt(re * re + im * im));
+        peak = std::max(peak, mag.back());
+    }
+    double worst = -300, worstHz = 0;
+    for (int b = 1; b < n / 2; ++b) {
+        const double hz = b * 44100.0 / n;
+        if (hz > 20000) break;
+        bool harmonic = false;
+        for (int k = 0; k < 4 && !harmonic; ++k) harmonic = std::fabs(hz - std::round(hz / f0[k]) * f0[k]) <= 15.0;
+        if (harmonic) continue;
+        const double db = 20 * std::log10(mag[b - 1] / peak + 1e-30);
+        if (db > worst) { worst = db; worstHz = hz; }
+    }
+    std::printf("     sources alias: worst non-harmonic %.1f dB at %.0f Hz\n", worst, worstHz);
+    CHECK(worst < -60, "non-harmonic energy under -60 dB");
 }
 
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)

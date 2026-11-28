@@ -8,7 +8,14 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # Engine: plain C++, no JUCE. The app and plugin targets arrive in a later piece.
 file(GLOB ENGINE_SOURCES CONFIGURE_DEPENDS src/engine/*.cpp)
-add_library(defbox_engine STATIC ${ENGINE_SOURCES})
+# The voicing board's netlists, compiled in (rebuilt whenever a .cir changes).
+file(GLOB CIRCUIT_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/engine/circuits/*.cir)
+set(CIRCUITS_CPP ${CMAKE_BINARY_DIR}/gen/Circuits.cpp)
+add_custom_command(OUTPUT ${CIRCUITS_CPP}
+    COMMAND ${CMAKE_COMMAND} -DOUT=${CIRCUITS_CPP} "-DFILES=${CIRCUIT_FILES}" -P ${CMAKE_SOURCE_DIR}/cmake/embed_circuits.cmake
+    DEPENDS ${CIRCUIT_FILES} ${CMAKE_SOURCE_DIR}/cmake/embed_circuits.cmake
+    COMMENT "Embedding circuit netlists")
+add_library(defbox_engine STATIC ${ENGINE_SOURCES} ${CIRCUITS_CPP})
 target_include_directories(defbox_engine PUBLIC src/engine)
 
 add_executable(engine_tests tests/engine_tests.cpp)

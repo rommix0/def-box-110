@@ -1,0 +1,20 @@
+# Turns src/engine/circuits/*.cir into ${OUT}: circuitText(name) returns a netlist by its file stem.
+# Called by a custom command (cmake -DOUT=... -DFILES=a.cir;b.cir -P embed_circuits.cmake).
+set(code "// Generated from src/engine/circuits/*.cir by cmake/embed_circuits.cmake. Do not edit.\n")
+string(APPEND code "#include \"Circuits.h\"\n\nnamespace defbox {\n\nstd::string_view circuitText(std::string_view name)\n{\n")
+foreach(f ${FILES})
+    get_filename_component(stem "${f}" NAME_WE)
+    file(READ "${f}" text)
+    string(LENGTH "${text}" n)
+    string(APPEND code "    if (name == \"${stem}\") return\n")
+    # Pieces of at most 8000 characters (MSVC limits a single literal); adjacent literals concatenate.
+    set(i 0)
+    while(i LESS n)
+        string(SUBSTRING "${text}" ${i} 8000 piece)
+        string(APPEND code "        R\"cir(${piece})cir\"\n")
+        math(EXPR i "${i} + 8000")
+    endwhile()
+    string(APPEND code "        ;\n")
+endforeach()
+string(APPEND code "    return {};\n}\n\n} // namespace defbox\n")
+file(WRITE "${OUT}" "${code}")
