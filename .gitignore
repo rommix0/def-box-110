@@ -1,0 +1,8 @@
+build/
+*.wav
+.vs/
+.superpowers/
+__pycache__/
+dist/
+session_memory.json
+build-linux/
