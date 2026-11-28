@@ -83,8 +83,8 @@ C43 e8 o8 2.2n
 R88 o8 out 5.6k
 
 * Long cymbal out: node 9 through C30, R74, C42 and R89.
-C30 n9 r74 470p
-R74 r74 0 68k
-C42 r74 o9 470p
+C30 n9 r74 423p    ; drawn 470p (ceramic, 10%), -10%: the long cymbal 1-1.5 dB quieter against the short part (round 5: "too ringy")
+R74 r74 0 64.6k    ; drawn 68k, -5% (see C30)
+C42 r74 o9 423p    ; drawn 470p, -10% (see C30)
 R89 o9 out 10k
 RPOT out 0 16.9k

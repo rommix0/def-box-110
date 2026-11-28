@@ -880,7 +880,7 @@ bool nodesWithin(const Circuit& c, double lo, double hi)
     return true;
 }
 
-const double kOscTargetMs[4] = { 0.8974, 1.2670, 3.3417, 2.10 }; // measured from the recordings (osc 4: fitted)
+const double kOscTargetMs[4] = { 0.8974, 1.2670, 3.3417, 2.2272 }; // measured from the recordings' partials
 }
 
 TEST(test_circuits_embedded)

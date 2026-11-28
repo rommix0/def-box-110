@@ -40,8 +40,8 @@ R2 osc3 bus 100k
 * Oscillator 4 (IC2, pins 1-2 then 3-4): check point 4, "2.2ms" on the drawing.
 INV U2A y4 z4 vdd=6
 INV U2B z4 osc4 vdd=6
-C13 osc4 x4 4.7n
-R29 x4 z4 220k
+C13 osc4 x4 4.840n   ; drawn 4.7n (472J), +3.0% (tolerance 5%): period 2.2272 ms (see R29)
+R29 x4 z4 226.9k   ; drawn 220k, +3.1% (tolerance 5%): period 2.2272 ms, measured from the cymbal and open-hat recordings
 R30 x4 y4 100k
 DC4H y4 b3
 DC4L 0 y4
