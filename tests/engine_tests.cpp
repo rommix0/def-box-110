@@ -266,6 +266,101 @@ TEST(test_sources_bands)
     }
 }
 
+// ---------------------------------------------------------------- Voices
+#include "Voices.h"
+
+namespace {
+// One hit, starting on sample 0, with the voice fed by its own fresh Sources.
+template <class V> std::vector<float> renderHit(V& v, double sr, int n)
+{
+    v.prepare(sr);
+    Sources src;
+    src.prepare(sr);
+    v.trigger();
+    std::vector<float> out(n);
+    for (auto& x : out) x = v.next(src.next());
+    return out;
+}
+
+// Onset (first sample above 5% of peak) to the maximum of a 1 ms trailing RMS within 50 ms of
+// onset: the same metric as tools/compare.py's onset_to_peak_ms.
+double onsetToPeakMs(const std::vector<float>& x, double sr)
+{
+    const int on = onsetIndex(x), w = std::max(1, (int)(0.001 * sr)), end = std::min((int)x.size(), on + (int)(0.05 * sr));
+    double acc = 0, best = -1;
+    int bestAt = on;
+    for (int i = on; i < end; ++i) {
+        acc += (double)x[i] * x[i];
+        if (i - on >= w) acc -= (double)x[i - w] * x[i - w];
+        const double e = std::max(0.0, acc) / w;
+        if (e > best) { best = e; bestAt = i; }
+    }
+    return (bestAt - on) * 1000.0 / sr;
+}
+
+template <class V> void checkRetrigger(const char* name)
+{
+    V v;
+    v.prepare(44100);
+    Sources src;
+    src.prepare(44100);
+    bool ok = true;
+    for (int i = 0; i < 44100; ++i) {
+        if (i % 10 == 0) v.trigger();
+        const float y = v.next(src.next());
+        if (!std::isfinite(y) || std::fabs(y) >= 2.0f) { ok = false; break; }
+    }
+    CHECK(ok, std::string(name) + " stays finite and below 2.0 under retrigger");
+}
+
+// Smoothed decay at other rates within 10% of 44.1 kHz.
+template <class V> void checkRates(const char* name, double seconds)
+{
+    V a;
+    const double d0 = envDecayMs(renderHit(a, 44100, (int)(seconds * 44100)), 44100);
+    for (double sr : { 48000.0, 96000.0, 192000.0 }) {
+        V v;
+        const double d = envDecayMs(renderHit(v, sr, (int)(seconds * sr)), sr);
+        std::printf("     %s @%.0f: smoothed decay %.1f ms (44.1 kHz: %.1f)\n", name, sr, d, d0);
+        CHECK(std::fabs(d - d0) <= 0.1 * d0, std::string(name) + " decay matches 44.1 kHz at " + std::to_string((int)sr));
+    }
+}
+
+// The recording's ring: compare.py's measure() peak in 40-200 Hz over DR110KIK.WAV is 50.47 Hz;
+// from 20 ms after onset it is 49.80 Hz, so this peak is the ring, not the thump.
+constexpr double kBdRefHz = 50.47;
+}
+
+TEST(test_bd_spec)
+{
+    Kick v;
+    const auto x = renderHit(v, 44100, 22050);
+    const double f = peakHz(x, 44100, 40, 200), d = envDecayMs(x, 44100), t = onsetToPeakMs(x, 44100);
+    std::printf("     bd: ring %.1f Hz (ref %.1f), smoothed decay %.1f ms (ref 54), onset-to-peak %.1f ms (ref 9.6)\n", f, kBdRefHz, d, t);
+    CHECK(std::fabs(f - kBdRefHz) <= 0.04 * kBdRefHz, "ring within 4% of the recording");
+    CHECK(d >= 43 && d <= 65, "smoothed -20 dB decay 43-65 ms");
+    CHECK(t >= 8.6 && t <= 10.6, "onset-to-peak 8.6-10.6 ms");
+}
+
+TEST(test_bd_rates) { checkRates<Kick>("bd", 0.5); }
+
+TEST(test_bd_thump_is_part0)
+{
+    Kick v;
+    v.prepare(44100);
+    Sources src;
+    src.prepare(44100);
+    float before = 0;
+    for (int i = 0; i < 100; ++i) before = std::max(before, std::fabs(v.parts(src.next())[0]));
+    v.trigger();
+    float after = 0;
+    for (int i = 0; i < 44; ++i) after = std::max(after, std::fabs(v.parts(src.next())[0]));
+    CHECK(before == 0.0f, "no thump before the trigger");
+    CHECK(after > 0.0f, "thump within 1 ms of the trigger");
+}
+
+TEST(test_bd_retrigger) { checkRetrigger<Kick>("bd"); }
+
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)
 TEST(test_render_wavs)
 {
@@ -280,6 +375,7 @@ TEST(test_render_wavs)
         writeWav16(dir / "sources_hat.wav", fullScale(hat), sr);
         writeWav16(dir / "sources_cym.wav", fullScale(cym), sr);
     }
+    { Kick v; writeWav16(dir / "bd.wav", fullScale(renderHit(v, sr, sr / 2)), sr); }
     CHECK(std::filesystem::exists(dir / "sources_cym.wav"), "renders written");
 }
 

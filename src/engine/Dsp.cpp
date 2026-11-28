@@ -19,8 +19,8 @@ Rbj rbj(double sr, double hz, double q)
 void Resonator::set(double sr, double hz, double tauMs)
 {
     const double r = std::exp(-1.0 / (tauMs * 0.001 * sr));
-    a1 = (float)(2.0 * r * std::cos(2.0 * kPi * std::min(hz, 0.45 * sr) / sr));
-    a2 = (float)(r * r);
+    a1 = 2.0 * r * std::cos(2.0 * kPi * std::min(hz, 0.45 * sr) / sr);
+    a2 = r * r;
 }
 
 void Biquad::highpass(double sr, double hz, double q)

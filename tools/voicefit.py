@@ -126,11 +126,80 @@ def sources(n, sr=SR, **kw):
     return _SRC[key]
 
 
+# ---------------------------------------------------------------- voices (Voices.h)
+LEVEL = 0.5
+
+
+def pulse(n, sr=SR):
+    """The CPU's 1 ms trigger pulse, high from sample 0 (pulseSamples)."""
+    p = np.zeros(n)
+    p[:int(np.floor(1e-3 * sr + 0.5))] = 1.0
+    return p
+
+
+def finish(parts, core_fn, drive, thump_mix, core_sign=1.0, level=LEVEL, sr=SR):
+    """VoiceBase::finish after calibrate(): parts normalised, core normalised, soft clip, + thump."""
+    n = int(0.4 * sr)
+    pg = [1.0 / np.max(np.abs(p[:n])) if np.max(np.abs(p[:n])) > 0 else 0.0 for p in parts]
+    core = core_fn(pg, parts)
+    cg = 1.0 / max(np.max(np.abs(core[:n])), 1e-9)
+    out = core_sign * np.tanh(drive * cg * core) / np.tanh(drive) + thump_mix * pg[0] * parts[0]
+    return level / max(np.max(np.abs(out[:n])), 1e-9) * out
+
+
+def edge_level(pul, rise):
+    """Kick/snare thump source: -1 while the active-low pulse is low, rise - 1 after it ends."""
+    lvl = -pul.copy()
+    end = int(np.sum(pul))
+    lvl[end:] = rise - 1.0
+    return lvl
+
+
+def sweep_resonator(x, hz, tau_ms, sweep, sweep_ms, sr=SR):
+    """Kick ring: a resonator whose pitch starts at (1 + sweep) x hz and falls back with sweep_ms.
+    Per sample, as the C++: while sweep > 1e-6, a1 = 2r cos(w (1 + sweep)), then sweep *= k."""
+    r = np.exp(-1 / (tau_ms * 1e-3 * sr))
+    w = 2 * np.pi * hz / sr
+    k = np.exp(-1 / (sweep_ms * 1e-3 * sr))
+    a1 = np.full(len(x), 2 * r * np.cos(w))
+    j = np.arange(len(x))
+    sw = sweep * k ** j
+    live = sw > 1e-6
+    a1[live] = 2 * r * np.cos(w * (1 + sw[live]))
+    n_live = int(np.sum(live))
+    if 0 < n_live < len(x):
+        a1[n_live:] = a1[n_live - 1]               # a1 stays where the sweep stopped
+    a2 = r * r
+    y = np.empty(len(x))
+    y1 = y2 = 0.0
+    for i in range(len(x)):
+        yy = x[i] + a1[i] * y1 - a2 * y2
+        y2 = y1
+        y1 = yy
+        y[i] = yy
+    return y
+
+
+def kick(p, n=SR // 2, sr=SR):
+    hz, tau, drive, thump_mix, shape_hz, thump_cap_ms, edge_lp_hz, rise, body_hz, body_tau, body_mix, sweep, sweep_ms = p
+    pul = pulse(n, sr)
+    s = onepole_lp(pul, shape_hz, sr)
+    thump = onepole_hp(onepole_lp(edge_level(pul, rise), edge_lp_hz, sr), thump_cap_ms, sr)
+    parts = [thump, sweep_resonator(s, hz, tau, sweep, sweep_ms, sr), resonator(s, body_hz, body_tau, sr)]
+    return finish(parts, lambda g, q: g[1] * q[1] + body_mix * g[2] * q[2], drive, thump_mix, 1.0, sr=sr)
+
+
+# The constants in Voices.cpp, in each mirror's parameter order. Keep in sync when porting a fit.
+SHIPPED = {
+    "bd": [50.372, 18.646, 0.6506, -0.19236, 368.48, 35.252, 5845.6, 3.5923, 288.71, 4.9952, -0.40993, 1.1047, 8.0571],
+}
+
 # ---------------------------------------------------------------- mirrors checked by mirror_check.py
 # name -> function returning the signal that engine_tests writes to build/renders/<name>.wav
 MIRRORS = {
     "sources_hat": lambda: sources(SR // 2)[0],
     "sources_cym": lambda: sources(SR // 2)[1],
+    "bd": lambda: kick(SHIPPED["bd"]),
 }
 
 # ---------------------------------------------------------------- fitting
@@ -224,10 +293,31 @@ def fit(name, maxiter=60, popsize=8):
     p = lo + best.x * (hi - lo)
     print(f"{name}: loss {best.fun:.3f} (start {obj(z0):.3f})")
     print("   params:", ", ".join(f"{v:.5g}" for v in p))
+    edge = [i for i, (v, (a, b)) in enumerate(zip(p, BOUNDS[name])) if min(v - a, b - v) < 0.01 * (b - a)]
+    if edge:
+        print("   at a bound:", edge)
+    report(name, fn(p))
     return p
 
 
-BOUNDS = {}  # voice -> [(lo, hi), ...] per parameter; the start value must lie inside
+def report(name, x):
+    """Ours vs the recording, for each compare key the voice's render covers."""
+    key = name if name in C.PAIRS else None
+    if key is None:
+        return
+    m, r = measure_arr(x, C.PAIRS[key][1]), ref(key)["m"]
+    print(f"   {key}: peak {m['peak']:.0f}/{r['peak']:.0f}  centroid {m['centroid']:.0f}/{r['centroid']:.0f}  "
+          f"sd20 {m['sd20']:.1f}/{r['sd20']:.1f}  d40 {m['d40']:.1f}/{r['d40']:.1f}  "
+          f"onset-pk {m['tpk']:.1f}/{r['tpk']:.1f}  band dist {C.band_dist(m, r):.1f} dB")
+
+
+BOUNDS = {  # voice -> [(lo, hi), ...] per parameter; the start value must lie inside
+    # hz (recording 50.47 +-4%), ring tau ms, drive, thump mix, shaping LP Hz, C46 coupling tau ms,
+    # edge LP Hz, rise, body Hz, body tau ms, body mix, pitch sweep (x hz), sweep tau ms
+    "bd": [(48.45, 52.49), (5, 60), (0.1, 4), (-1.5, 1.5), (5, 400), (0.2, 60), (300, 18000), (0.5, 4),
+           (150, 400), (1, 60), (-1, 1), (0, 4), (0.5, 20)],
+}
+VOICES["bd"] = (kick, SHIPPED["bd"], lambda x: loss("bd", x)[0])
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or list(VOICES):

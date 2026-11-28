@@ -5,10 +5,12 @@ namespace defbox {
 // Building blocks, unchanged from Def Box 55. Coefficients from Hz and ms at any sample rate.
 
 // Two-pole resonator: rings at f with amplitude time constant tau when excited.
+// Double precision: at 192 kHz a 50 Hz pole pair sits ~1e-6 from the unit circle's real axis,
+// below float resolution (pitch and decay drifted by ~10% in float).
 struct Resonator {
-    float a1 = 0, a2 = 0, y1 = 0, y2 = 0;
+    double a1 = 0, a2 = 0, y1 = 0, y2 = 0;
     void set(double sr, double hz, double tauMs);
-    float process(float x) { const float y = x + a1 * y1 - a2 * y2; y2 = y1; y1 = y; return y; }
+    float process(float x) { const double y = x + a1 * y1 - a2 * y2; y2 = y1; y1 = y; return (float)y; }
     void reset() { y1 = y2 = 0; }
 };
 
