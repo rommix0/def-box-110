@@ -70,4 +70,33 @@ float NoiseSource::next()
     return out;
 }
 
+void Sources::prepare(double sr, const SourceParams& p)
+{
+    params = p;
+    for (int i = 0; i < 4; ++i) { osc[i] = {}; osc[i].set(sr, p.periodMs[i], 0.25 * i); }
+    noise.prepare(sr, p.noiseHz);
+    hatBp.bandpass(sr, p.hatBpHz, p.hatBpQ);
+    cymBp.bandpass(sr, p.cymBpHz, p.cymBpQ);
+    hatHp.set(sr, 1000.0 / (2.0 * kPi * p.hatHpHz));
+    cymHp.set(sr, 1000.0 / (2.0 * kPi * p.cymHpHz));
+    reset();
+}
+
+void Sources::reset()
+{
+    for (auto& o : osc) o.reset();
+    noise.reset();
+    hatBp.reset(); cymBp.reset(); hatHp.reset(); cymHp.reset();
+}
+
+SourceFrame Sources::next()
+{
+    float o[5];
+    for (int i = 0; i < 4; ++i) o[i] = osc[i].next();
+    o[4] = noise.next();
+    float h = 0, c = 0;
+    for (int i = 0; i < 5; ++i) { h += params.hatMix[i] * o[i]; c += params.cymMix[i] * o[i]; }
+    return { hatBp.process(hatHp.process(h)), cymBp.process(cymHp.process(c)), o[4] };
+}
+
 } // namespace defbox

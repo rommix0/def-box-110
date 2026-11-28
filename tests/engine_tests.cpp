@@ -249,6 +249,23 @@ TEST(test_osc_alias_below_60db)
     }
 }
 
+TEST(test_sources_bands)
+{
+    for (double sr : { 44100.0, 96000.0 }) {
+        Sources src;
+        src.prepare(sr);
+        // 0.1 s: peakHz steps 10 Hz above 2 kHz, so each partial's main lobe must be wider than
+        // that (at 0.5 s a lobe is ~8 Hz wide and the grid can straddle the strongest partial).
+        const int n = (int)(0.1 * sr);
+        std::vector<float> hat(n), cym(n);
+        for (int i = 0; i < n; ++i) { const auto f = src.next(); hat[i] = f.hat; cym[i] = f.cym; }
+        const double fh = peakHz(hat, sr, 2000, 15000), fc = peakHz(cym, sr, 1000, 10000);
+        std::printf("     sources @%.0f: IC5a peak %.0f Hz, IC5b peak %.0f Hz\n", sr, fh, fc);
+        CHECK(fh >= 5500 && fh <= 8500, "IC5a energy at 5.5-8.5 kHz (recordings: 5.5-7.8)");
+        CHECK(fc >= 2800 && fc <= 4500, "IC5b energy at 2.8-4.5 kHz (cymbal: 3.3-3.9)");
+    }
+}
+
 int main(int argc, char** argv)
 {
     // engine_tests.exe lives in build/<Config>/; renders go to build/renders.

@@ -1,4 +1,5 @@
 #pragma once
+#include "Dsp.h"
 #include <cstdint>
 
 namespace defbox {
@@ -48,6 +49,38 @@ private:
     double inc = 0, phase = 0, phaseStart = 0;
     int kMax = 1;
     bool started = false;
+};
+
+// The cymbal source (IC1, IC2, IC3 + IC5). Read from the voicing board:
+// - The four oscillators (R5, R10, R2, R9, 100 k each) and the noise register's Q13 line (R1 330 k)
+//   sum on one bus loaded by R6 560 ohm, so the noise weighs 100k / 330k = 0.30 of one oscillator.
+// - Both filters tap that same bus, each through a coupling cap that adds a high-pass:
+//   IC5a: R8 22 k + C2 1 nF (7.2 kHz), MFB band-pass C4/C5 3.3 nF, R11 82 k, R12 560: 7.2 kHz, Q 6.1.
+//   IC5b: R24 33 k + C3 2.2 nF (2.2 kHz), MFB band-pass C9/C10 6.8 nF, R23 82 k, R16 560: 3.5 kHz, Q 6.1.
+struct SourceParams {
+    double periodMs[4] = { 0.88, 1.26, 3.28, 2.25 };
+    double noiseHz = 80000;
+    double hatBpHz = 7200, hatBpQ = 6.1, hatHpHz = 7234; // IC5a
+    double cymBpHz = 3480, cymBpQ = 6.1, cymHpHz = 2192; // IC5b
+    float hatMix[5] = { 1, 1, 1, 1, 0.303f };            // osc 1-4, noise -> IC5a input
+    float cymMix[5] = { 1, 1, 1, 1, 0.303f };            // the same bus -> IC5b input
+};
+
+struct SourceFrame { float hat, cym, noise; }; // IC5a out, IC5b out, raw noise (+-1)
+
+// One instance feeds every voice that uses the source; call next() once per sample.
+class Sources {
+public:
+    void prepare(double sr, const SourceParams& p = {});
+    SourceFrame next();
+    void reset();
+
+private:
+    SourceParams params;
+    SquareOsc osc[4];
+    NoiseSource noise;
+    Biquad hatBp, cymBp;
+    OnePoleHP hatHp, cymHp;
 };
 
 } // namespace defbox
