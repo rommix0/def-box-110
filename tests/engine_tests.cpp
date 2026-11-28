@@ -452,6 +452,108 @@ TEST(test_retrigger_storm)
     CHECK(ok, "main finite and in [-1, 1]");
 }
 
+// ---------------------------------------------------------------- CPU
+#include <chrono>
+
+namespace {
+// Seconds of wall time to render `seconds` of audio at 48 kHz with these hits; also returns the render.
+double renderTime(const std::vector<TimedHit>& hits, double seconds, int fromSample = 0, std::vector<float>* out = nullptr)
+{
+    auto e = makeEngine(0.5f, 0.5f, 1.0f, 48000);
+    const int n = (int)(seconds * 48000), block = 512;
+    std::vector<float> main(block);
+    double t = 0;
+    for (int pos = 0; pos < n; pos += block) {
+        const int len = std::min(block, n - pos);
+        for (auto& h : hits) if (h.at >= pos && h.at < pos + len) e.trigger(h.mask, h.at - pos);
+        const auto a = std::chrono::steady_clock::now();
+        e.process(main.data(), nullptr, len);
+        if (pos >= fromSample) t += std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+        if (out) out->insert(out->end(), main.begin(), main.begin() + len);
+    }
+    return t;
+}
+}
+
+// Worst case: every voice at once, then open hat and cymbal tails. At least 10x faster than real time.
+TEST(test_cpu_budget)
+{
+#ifdef _DEBUG
+    std::printf("     (skipped in a Debug build)\n");
+#else
+    const double secs = 4.0, t = renderTime({ { 0, 0x7F }, { 24000, HOH | HCY } }, secs);
+    std::printf("     cpu: %.1f s of audio in %.2f s: %.1fx real time\n", secs, t, secs / t);
+    CHECK(secs / t >= 10.0, "at least 10x faster than real time");
+#endif
+}
+
+// A decayed open hat and cymbal tail must not slow the solver down (denormals).
+TEST(test_cpu_silence_tail)
+{
+#ifdef _DEBUG
+    std::printf("     (skipped in a Debug build)\n");
+#else
+    const double t = renderTime({ { 0, HOH | HCY } }, 10.0, 8 * 48000);
+    std::printf("     cpu: last 2 s of a 10 s tail in %.2f s: %.1fx real time\n", t, 2.0 / t);
+    CHECK(2.0 / t >= 10.0, "the tail renders at least 10x faster than real time");
+#endif
+}
+
+namespace { double periodMs(const std::vector<double>& y, double level); } // defined with the sources tests
+
+// Every optimisation leaves each voice within -60 dB of the unoptimised reference. The voice blocks are compared
+// fed from one SourcesBlock: the free-running oscillators of two solver variants drift apart by nanoseconds,
+// which a whole-signal null over a second can't tell from an error. The source is compared on its own, over its
+// first 20 ms and by its oscillator periods.
+TEST(test_optimised_matches_reference)
+{
+    struct V { const char* name; const char* circuit; const char* line; bool second; };
+    const V v[] = { { "bd", "bd", "BD", false }, { "sd", "sdcp", "SD", false }, { "ch", "metals", "CH", false },
+                    { "oh", "metals", "OH", false }, { "cy", "metals", "CY", false }, { "cp", "sdcp", "CP", true } };
+    for (const auto& x : v) {
+        SourcesBlock src;
+        src.prepare();
+        src.setReference(true);
+        VoiceBlock a, b;
+        a.prepare(x.circuit);
+        a.setReference(true);
+        b.prepare(x.circuit);
+        const int n = (int)(1.0 * kSimRate);
+        double d = 0, pk = 0;
+        for (int i = 0; i < n; ++i) {
+            if (i == 0) {
+                if (std::string(x.line) == "CP") { fireClap(a, ClapTiming {}); fireClap(b, ClapTiming {}); }
+                else { a.fire(a.line(x.line)); b.fire(b.line(x.line)); }
+            }
+            src.step();
+            const double ia = a.step(src), ib = b.step(src);
+            const double ya = x.second ? a.current2() : ia, yb = x.second ? b.current2() : ib;
+            d = std::max(d, std::fabs(ya - yb));
+            pk = std::max(pk, std::fabs(ya));
+        }
+        const double db = 20 * std::log10(d / pk + 1e-30);
+        std::printf("     %s: optimised vs reference %.1f dB (same source)\n", x.name, db);
+        CHECK(db <= -60.0, std::string(x.name) + " within -60 dB of the reference");
+    }
+    SourcesBlock ra, rb;
+    ra.prepare();
+    ra.setReference(true);
+    rb.prepare();
+    std::vector<double> oa, ob;
+    double d = 0, pk = 0;
+    for (int i = 0; i < (int)(0.5 * kSimRate); ++i) {
+        ra.step();
+        rb.step();
+        if (i < (int)(0.02 * kSimRate)) { d = std::max(d, std::fabs(ra.hat() - rb.hat())); pk = std::max(pk, std::fabs(ra.hat() - 3.0)); }
+        oa.push_back(ra.circuit().v(ra.circuit().node("osc1")));
+        ob.push_back(rb.circuit().v(rb.circuit().node("osc1")));
+    }
+    const double db = 20 * std::log10(d / pk + 1e-30), pa = periodMs(oa, 3.0), pb = periodMs(ob, 3.0);
+    std::printf("     sources: hat %.1f dB over 20 ms; osc1 period %.6f vs %.6f ms\n", db, pb, pa);
+    CHECK(db <= -60.0, "sources within -60 dB over 20 ms");
+    CHECK(std::fabs(pa - pb) <= 1e-5 * pa, "oscillator period unchanged (1e-5)");
+}
+
 // ---------------------------------------------------------------- Circuit solver
 #include "Circuit.h"
 

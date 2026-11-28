@@ -79,14 +79,30 @@ void VoiceBlock::reset()
     nPend = 0;
     t = 0;
     i2 = 0;
+    asleep = false;
+    quiet = 0;
+    lastNoise = SourcesBlock::kRail;
     c.reset();
 }
 
 int VoiceBlock::line(std::string_view name) const { return c.source(name); }
 
+void VoiceBlock::wake()
+{
+    // Back to the DC operating point with the inputs as they are now.
+    for (int i = 0; i < c.sourceCount(); ++i) { active[i] = 0; c.setSource(i, idle[i]); }
+    if (sHat >= 0) c.setSource(sHat, lastHat);
+    if (sCym >= 0) c.setSource(sCym, lastCym);
+    if (sNoise >= 0) c.setSource(sNoise, lastNoise);
+    c.reset();
+    asleep = false;
+    quiet = 0;
+}
+
 void VoiceBlock::fire(int ln, double delayMs)
 {
     if (ln < 0) return;
+    if (asleep) wake();
     if (nPend == kPending) { std::copy(pend + 1, pend + kPending, pend); --nPend; }
     const long long start = t + std::llround(delayMs * 0.001 * kSimRate);
     pend[nPend++] = { ln, start, start + std::max(1LL, std::llround(pulseMs * 0.001 * kSimRate)) };
@@ -112,6 +128,10 @@ void VoiceBlock::setPulseMs(double ms) { pulseMs = std::clamp(ms, 0.5, 10.0); }
 
 double VoiceBlock::step(const SourcesBlock& src)
 {
+    lastHat = src.hat();
+    lastCym = src.cym();
+    if (const NoiseEdge e = src.edge(); e.fired) lastNoise = e.volts;
+    if (asleep) { ++t; i2 = 0; return 0.0; }
     // Lines: low while any pending pulse covers this sample.
     std::fill(want.begin(), want.end(), 0);
     for (int i = 0; i < nPend; ++i) if (pend[i].start <= t && t < pend[i].end) want[pend[i].line] = 1;
@@ -126,7 +146,12 @@ double VoiceBlock::step(const SourcesBlock& src)
     c.step();
     ++t;
     i2 = nOut2 >= 0 ? c.v(nOut2) * gSense2 : 0.0;
-    return c.v(nOut) * gSense;
+    const double i1 = c.v(nOut) * gSense;
+    if (!reference) {
+        quiet = (nPend == 0 && std::fabs(i1) < kQuietAmps && std::fabs(i2) < kQuietAmps) ? quiet + 1 : 0;
+        if (quiet > (long long)(kQuietMs * 0.001 * kSimRate)) asleep = true;
+    }
+    return i1;
 }
 
 } // namespace defbox

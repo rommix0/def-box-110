@@ -9,7 +9,8 @@ bool Engine::prepare(double sr, const Tuning& t, std::string* err)
     if (!bd.prepare("bd", t.parts[Tuning::Bd], err)) return false;
     if (!sdcp.prepare("sdcp", t.parts[Tuning::SdCp], err)) return false;
     if (!metals.prepare("metals", t.parts[Tuning::Metals], err)) return false;
-    for (VoiceBlock* v : { &bd, &sdcp, &metals }) v->setPulseMs(t.pulseMs);
+    for (VoiceBlock* v : { &bd, &sdcp, &metals }) { v->setPulseMs(t.pulseMs); v->setReference(t.reference); }
+    src.setReference(t.reference);
     lBD = bd.line("BD");
     lSD = sdcp.line("SD");
     lCH = metals.line("CH");

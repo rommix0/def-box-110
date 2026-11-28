@@ -37,6 +37,7 @@ public:
     NoiseEdge edge() const { return lastEdge; }
     double noiseLevel() const { return level; }    // Q18 now, volts
     const Circuit& circuit() const { return c; }
+    void setReference(bool r) { c.setReference(r); }
     uint32_t registerState() const { return reg.state; }
     long long clocks() const { return nClocks; }
 
@@ -66,8 +67,11 @@ public:
     double step(const SourcesBlock& src);    // one kSimRate sample; returns the current into the bus, amps
     double current2() const { return i2; }   // the second output's current this sample (0 without one)
     const Circuit& circuit() const { return c; }
+    void setReference(bool r) { c.setReference(r); reference = r; }
+    bool sleeping() const { return asleep; }
 
 private:
+    void wake();
     struct Pending { int line; long long start, end; };
     static constexpr int kPending = 8;
     Circuit c;
@@ -78,6 +82,12 @@ private:
     int nPend = 0;
     long long t = 0;
     double pulseMs = 1.0, gSense = 0, gSense2 = 0, i2 = 0; // 1 / RSENSE, 1 / RSENSE2
+    // Sleep: after kQuietMs with every output under kQuietAmps and no pulse pending the block stops solving and
+    // outputs 0; the next pulse wakes it at its DC operating point (where it had settled anyway).
+    static constexpr double kQuietAmps = 1e-10, kQuietMs = 50;
+    bool asleep = false, reference = false;
+    long long quiet = 0;
+    double lastHat = 3, lastCym = 3, lastNoise = 0;
 };
 
 // The clap's CPU pulse train (the firmware isn't available; times from the recording). cpiiMs is a reading:

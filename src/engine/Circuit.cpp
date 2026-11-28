@@ -12,6 +12,7 @@ constexpr double kVt = 0.02585;   // thermal voltage at about 27 C
 constexpr double kGmin = 1e-12;   // conductance from every node and across every junction (keeps DC solvable)
 constexpr int kMaxIter = 20;      // Newton iterations per sample
 constexpr double kTol = 1e-6;     // volts
+constexpr double kITol = 1e-10;   // amps: a junction current this close to its linearisation needs no second solve
 
 std::string lower(std::string s)
 {
@@ -63,6 +64,12 @@ void limiter(double vp, double lo, double hi, double& f, double& df)
     f = mid + half * (u < 0 ? -1 : 1) * (k + (1 - k) * t);
     df = 1 - t * t;
 }
+}
+
+bool Circuit::inLinear(double vp) const
+{
+    const double mid = 0.5 * (ampLo + ampHi), half = 0.5 * (ampHi - ampLo);
+    return std::fabs(vp - mid) < 0.9 * half;   // the limiter's linear part (see limiter())
 }
 
 int Circuit::nodeIndex(const std::string& name)
@@ -205,6 +212,8 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
         for (auto& g : inv) if (g.name == o.name) { g.vth = o.value; found = true; }
         if (!found) { if (err) *err = "override " + o.name + ": no such part"; return false; }
     }
+    for (auto& d : dio) d.vc = d.n * kVt * std::log(d.n * kVt / (1.41421356 * d.is));   // pnjlim's critical voltages
+    for (auto& q : bjt) q.vc = kVt * std::log(kVt / (1.41421356 * q.is));
     // Op-amp pole: 1 S to ground with a capacitor sets the corner at gbw / a0; the gain stage drives it.
     for (auto& p : amp) {
         res.push_back({ p.name + ".pole_r", p.p, 0, 1.0 });
@@ -244,13 +253,15 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
     jSave.assign(dio.size() + 2 * bjt.size(), 0.0);
     flipped.assign(inv.size(), 0);
     piv.assign(m, 0);
+    buildSparse();
     reset();
     return true;
 }
 
-void Circuit::assemble(bool dc)
+void Circuit::assemble(bool dc, bool sparse)
 {
-    a = g0;
+    if (sparse) for (size_t k = 0; k < resetOff.size(); ++k) a[resetOff[k]] = resetVal[k];
+    else a = g0;
     std::fill(b.begin(), b.end(), 0.0);
     auto at = [&](int r, int c) -> double& { return a[(size_t)r * m + c]; };
     for (auto& s : src) b[s.row] = s.v;
@@ -308,6 +319,7 @@ void Circuit::assemble(bool dc)
     for (auto& p : amp) {
         double f, df;
         const double vp = v(p.p);
+        p.vpLin = vp;
         limiter(vp, ampLo, ampHi, f, df);
         if (p.out > 0) at(p.row, p.out - 1) += 1;
         at(p.row, p.p - 1) -= df;
@@ -345,31 +357,158 @@ bool Circuit::luSolve()
     return true;
 }
 
+void Circuit::buildSparse()
+{
+    sparseOk = false;
+    // Structure: the constant part plus every place a capacitor, diode, transistor or op-amp stamps.
+    std::vector<char> pat((size_t)m * m, 0);
+    for (size_t k = 0; k < g0.size(); ++k) pat[k] = g0[k] != 0;
+    auto mark = [&](int r, int c) { if (r >= 0 && c >= 0) pat[(size_t)r * m + c] = 1; };
+    auto markPair = [&](int na, int nb) {
+        mark(na - 1, na - 1); mark(nb - 1, nb - 1);
+        if (na > 0 && nb > 0) { mark(na - 1, nb - 1); mark(nb - 1, na - 1); }
+    };
+    for (auto& cp : cap) markPair(cp.a, cp.b);
+    for (auto& d : dio) markPair(d.a, d.k);
+    for (auto& q : bjt) for (int r : { q.c, q.b, q.e }) for (int cc : { q.c, q.b, q.e }) if (r > 0 && cc > 0) mark(r - 1, cc - 1);
+    for (auto& p : amp) { if (p.out > 0) mark(p.row, p.out - 1); mark(p.row, p.p - 1); }
+    // Pair each source's and op-amp's equation row with its node's row.
+    std::vector<int> phys(m);
+    for (int i = 0; i < m; ++i) phys[i] = i;
+    std::vector<char> swapped(m, 0);
+    auto pairRows = [&](int nodeRow, int eqRow) {
+        if (nodeRow < 0 || swapped[nodeRow] || swapped[eqRow]) return false;
+        std::swap(phys[nodeRow], phys[eqRow]);
+        swapped[nodeRow] = swapped[eqRow] = 1;
+        return true;
+    };
+    for (auto& s : src) if (!pairRows(s.p > 0 ? s.p - 1 : s.m - 1, s.row)) return;
+    for (auto& p : amp) if (!pairRows(p.out - 1, p.row)) return;
+    // Logical matrix M(r, c) = a[phys[r] * m + c]; its diagonal is structurally nonzero.
+    auto pm = [&](int r, int c) { return pat[(size_t)phys[r] * m + c] != 0; };
+    for (int i = 0; i < m; ++i) if (!pm(i, i)) return;
+    // Minimum-degree order on M + M^T.
+    std::vector<std::vector<char>> adj(m, std::vector<char>(m, 0));
+    for (int r = 0; r < m; ++r) for (int cc = 0; cc < m; ++cc) if (r != cc && (pm(r, cc) || pm(cc, r))) adj[r][cc] = adj[cc][r] = 1;
+    std::vector<char> done(m, 0);
+    std::vector<int> order;
+    for (int step = 0; step < m; ++step) {
+        int best = -1, bestDeg = 1 << 30;
+        for (int v = 0; v < m; ++v) {
+            if (done[v]) continue;
+            int deg = 0;
+            for (int u = 0; u < m; ++u) deg += !done[u] && adj[v][u];
+            if (deg < bestDeg) { bestDeg = deg; best = v; }
+        }
+        done[best] = 1;
+        order.push_back(best);
+        for (int u = 0; u < m; ++u) if (!done[u] && adj[best][u])
+            for (int w = 0; w < m; ++w) if (w != u && !done[w] && adj[best][w]) adj[u][w] = adj[w][u] = 1;
+    }
+    // Filled pattern of B(i, j) = M(order[i], order[j]).
+    std::vector<char> f((size_t)m * m, 0);
+    for (int i = 0; i < m; ++i) for (int j = 0; j < m; ++j) f[(size_t)i * m + j] = pm(order[i], order[j]);
+    for (int k = 0; k < m; ++k)
+        for (int i = k + 1; i < m; ++i) if (f[(size_t)i * m + k])
+            for (int j = k + 1; j < m; ++j) if (f[(size_t)k * m + j]) f[(size_t)i * m + j] = 1;
+    auto off = [&](int i, int j) { return phys[order[i]] * m + order[j]; };
+    rowOf.assign(m, 0); col.assign(m, 0); pivOff.assign(m, 0);
+    uBegin.assign(m + 1, 0); lBegin.assign(m + 1, 0);
+    uCol.clear(); uOff.clear(); lEnt.clear(); lUpd.clear(); resetOff.clear(); resetVal.clear();
+    for (int k = 0; k < m; ++k) {
+        rowOf[k] = phys[order[k]];
+        col[k] = order[k];
+        pivOff[k] = off(k, k);
+        uBegin[k] = (int)uCol.size();
+        for (int j = k + 1; j < m; ++j) if (f[(size_t)k * m + j]) { uCol.push_back(j); uOff.push_back(off(k, j)); }
+        lBegin[k] = (int)lEnt.size();
+        for (int i = k + 1; i < m; ++i) if (f[(size_t)i * m + k]) {
+            lEnt.push_back({ i, off(i, k), (int)lUpd.size() });
+            for (int t = uBegin[k]; t < (int)uCol.size(); ++t) lUpd.push_back(off(i, uCol[t]));
+        }
+    }
+    uBegin[m] = (int)uCol.size();
+    lBegin[m] = (int)lEnt.size();
+    for (int i = 0; i < m; ++i) for (int j = 0; j < m; ++j) if (f[(size_t)i * m + j]) { resetOff.push_back(off(i, j)); resetVal.push_back(g0[off(i, j)]); }
+    ys.assign(m, 0.0);
+    sparseOk = true;
+}
+
+bool Circuit::sparseSolve()
+{
+    double scale = 0;
+    for (int k = 0; k < m; ++k) scale = std::max(scale, std::fabs(a[pivOff[k]]));
+    for (int k = 0; k < m; ++k) {
+        const double p = a[pivOff[k]];
+        if (std::fabs(p) < 1e-13 * scale) return false;
+        const double inv = 1.0 / p;
+        const int u0 = uBegin[k], nu = uBegin[k + 1] - u0;
+        for (int e = lBegin[k]; e < lBegin[k + 1]; ++e) {
+            const auto& L = lEnt[e];
+            const double fct = a[L.off] * inv;
+            a[L.off] = fct;
+            if (fct == 0) continue;
+            const int* upd = &lUpd[L.uBegin];
+            for (int t = 0; t < nu; ++t) a[upd[t]] -= fct * a[uOff[u0 + t]];
+        }
+    }
+    for (int k = 0; k < m; ++k) ys[k] = b[rowOf[k]];
+    for (int k = 0; k < m; ++k) {
+        const double yk = ys[k];
+        if (yk != 0) for (int e = lBegin[k]; e < lBegin[k + 1]; ++e) ys[lEnt[e].i] -= a[lEnt[e].off] * yk;
+    }
+    for (int k = m - 1; k >= 0; --k) {
+        double sum = ys[k];
+        for (int t = uBegin[k]; t < uBegin[k + 1]; ++t) sum -= a[uOff[t]] * ys[uCol[t]];
+        ys[k] = sum / a[pivOff[k]];
+    }
+    for (int k = 0; k < m; ++k) xn[col[k]] = ys[k];
+    return true;
+}
+
 bool Circuit::solve(bool dc, int maxIter)
 {
     const int nNodes = (int)nodeNames.size() - 1;
     for (int it = 0; it < maxIter; ++it) {
-        assemble(dc);
-        if (!luSolve()) return false;
+        if (sparseOk && !reference) {
+            assemble(dc, true);
+            if (!sparseSolve()) { assemble(dc); if (!luSolve()) return false; }
+        } else {
+            assemble(dc);
+            if (!luSolve()) return false;
+        }
         double dx = 0;
         for (int i = 0; i < nNodes; ++i) dx = std::max(dx, std::fabs(xn[i] - x[i]));
         x = xn;
         ++nIter;
         bool limited = false;
+        double ierr = 0;                         // largest junction current error of the linearisation just used
+        // Current of a junction (saturation current is, slope voltage nvt) at v, minus its linearisation at vl.
+        auto linErr = [](double is, double nvt, double vl, double v2) {
+            const double el = safeExp(vl / nvt);
+            return std::fabs(is * (safeExp(v2 / nvt) - el) - is * el / nvt * (v2 - vl));
+        };
         for (auto& d : dio) {
-            const double nvt = d.n * kVt, vc = nvt * std::log(nvt / (1.41421356 * d.is));
-            const double vnew = v(d.a) - v(d.k), vl = pnjlim(vnew, d.vd, nvt, vc);
+            const double vnew = v(d.a) - v(d.k), vl = pnjlim(vnew, d.vd, d.n * kVt, d.vc);
             limited |= vl != vnew;
+            if (!limited && !reference) ierr = std::max(ierr, linErr(d.is, d.n * kVt, d.vd, vnew));
             d.vd = vl;
         }
         for (auto& q : bjt) {
-            const double vc = kVt * std::log(kVt / (1.41421356 * q.is));
             const double be = q.s * (v(q.b) - v(q.e)), bc = q.s * (v(q.b) - v(q.c));
-            const double beL = pnjlim(be, q.vbe, kVt, vc), bcL = pnjlim(bc, q.vbc, kVt, vc);
+            const double beL = pnjlim(be, q.vbe, kVt, q.vc), bcL = pnjlim(bc, q.vbc, kVt, q.vc);
             limited |= beL != be || bcL != bc;
+            if (!limited && !reference) ierr = std::max(ierr, linErr(q.is, kVt, q.vbe, be) + 2 * linErr(q.is, kVt, q.vbc, bc));
             q.vbe = beL; q.vbc = bcL;
         }
         if (dx < kTol && !limited) return true;
+        // The linearised solve is already the answer when no junction's current is off by more than kITol (a
+        // reverse-biased junction may swing by volts while carrying nothing) and every op-amp stayed linear.
+        if (!dc && !reference && !limited && ierr < kITol) {
+            bool linear = true;
+            for (auto& p : amp) linear = linear && inLinear(p.vpLin) && inLinear(v(p.p));
+            if (linear) return true;
+        }
     }
     return false;
 }

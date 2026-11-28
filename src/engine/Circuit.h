@@ -49,21 +49,26 @@ public:
     long long iterations() const { return nIter; }
     long long capHits() const { return nCap; }
     int nodeCount() const { return (int)nodeNames.size(); }
+    // true: always the dense solver with partial pivoting (null tests for the sparse one).
+    void setReference(bool r) { reference = r; }
     const std::string& nodeName(int n) const { return nodeNames[n]; }
 
 private:
     struct Res { std::string name; int a, b; double r; };
     struct Cap { std::string name; int a, b; double c, geq = 0, v = 0, i = 0; };
-    struct Dio { std::string name; int a, k; double is = 2.5e-9, n = 1.75, vd = 0, isOv = -1; };
-    struct Bjt { std::string name; int c, b, e; double s; double is = 1e-14, bf = 200, br = 4, vbe = 0, vbc = 0, bfOv = -1; };
+    struct Dio { std::string name; int a, k; double is = 2.5e-9, n = 1.75, vd = 0, isOv = -1, vc = 0; };
+    struct Bjt { std::string name; int c, b, e; double s; double is = 1e-14, bf = 200, br = 4, vbe = 0, vbc = 0, bfOv = -1, vc = 0; };
     struct Src { std::string name; int p, m, row; double v; bool blep = false; double level = 0, corr = 0; };
     struct Inv { std::string name; int in, src; double vdd, vth, vinPrev = 0; bool high = true; };
-    struct Amp { std::string name; int inp, inn, out, p, row; };
+    struct Amp { std::string name; int inp, inn, out, p, row; double vpLin = 0; };
 
     int nodeIndex(const std::string& name);    // creates
     bool solve(bool dc, int maxIter);          // Newton; true if converged
-    void assemble(bool dc);
-    bool luSolve();
+    void assemble(bool dc, bool sparse = false);
+    bool luSolve();                            // dense, partial pivoting (the reference path and the fallback)
+    void buildSparse();                        // plans the sparse elimination once, at load
+    bool sparseSolve();                        // the planned elimination; false on a tiny pivot
+    bool inLinear(double vp) const;            // an op-amp's pole voltage is inside the limiter's linear part
 
     double h = 1.0 / kSimRate;
     std::vector<std::string> nodeNames { "0" };
@@ -84,6 +89,15 @@ private:
     int m = 0;                                 // unknowns
     std::vector<double> g0, a, b, x, xn;       // constant matrix part, working matrix, rhs, solution, scratch
     std::vector<int> piv;
+    // Sparse elimination, planned at load: pivot k is unknown col[k] of equation row rowOf[k] (each source's and
+    // op-amp's equation paired with its node's, so every pivot is structurally nonzero), in a minimum-degree
+    // order; the elimination then touches only the planned (filled) entries of a.
+    struct LEnt { int i, off, uBegin; };       // below-pivot entry: pivot row i, its offset, start of its update offsets
+    bool sparseOk = false, reference = false;
+    std::vector<int> rowOf, col, pivOff, uBegin, uCol, uOff, lBegin, lUpd;
+    std::vector<LEnt> lEnt;
+    std::vector<int> resetOff;
+    std::vector<double> resetVal, ys;
     bool dcOk = false;
     long long nIter = 0, nCap = 0;
 };
