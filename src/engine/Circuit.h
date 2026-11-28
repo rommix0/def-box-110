@@ -22,6 +22,12 @@ struct PartOverride { std::string name; double value; };
 //   V<name> plus minus volts     DC source; setSource() changes it
 //   X<name> inp inn out OPAMP    op-amp half: gain a0, one pole at gbw/a0, output held inside [vlo, vhi]
 //   .model NPN|PNP|D|OPAMP key=value ...   model parameters (is bf br | is n | a0 gbw vlo vhi)
+//   TRIG <name> plus minus idleVolts       CPU trigger line: a V source the block drives (0 V while pulsed)
+//   NOISE <name> plus minus                register output: a V source whose steps are band-limited
+//   INV <name> in out vdd=<V> [vth=<V>] [rout=<ohms>]   4069 gate: out = vdd while v(in) < vth (default vdd/2),
+//                                          else 0, through rout (default 400); the input draws no current
+// NOISE steps get a two-sample polyBLEP residual and therefore run one sample late. INV edges land in the sample
+// where the input crossed, and the sample is re-solved, so chains of gates switch within one sample.
 // Node 0 is ground. Each sample is solved by Newton's method, warm-started from the last.
 class Circuit {
 public:
@@ -32,7 +38,9 @@ public:
     void step();                               // one sample
     double v(int node) const { return node > 0 ? x[node - 1] : 0.0; }
     int node(std::string_view name) const;     // -1 if absent
-    int source(std::string_view name) const;   // V element (later also TRIG / NOISE); -1 if absent
+    int source(std::string_view name) const;   // V, TRIG or NOISE element; -1 if absent
+    // New value. For a NOISE source, frac (0-1) says the step happened that fraction of a sample before
+    // the next step's time; V and TRIG sources change at once.
     void setSource(int idx, double volts, double frac = 0.0);
     double value(std::string_view part) const; // after overrides; NaN if absent
     bool dcConverged() const { return dcOk; }
@@ -46,7 +54,8 @@ private:
     struct Cap { std::string name; int a, b; double c, geq = 0, v = 0, i = 0; };
     struct Dio { std::string name; int a, k; double is = 2.5e-9, n = 1.75, vd = 0, isOv = -1; };
     struct Bjt { std::string name; int c, b, e; double s; double is = 1e-14, bf = 200, br = 4, vbe = 0, vbc = 0, bfOv = -1; };
-    struct Src { std::string name; int p, m, row; double v; };
+    struct Src { std::string name; int p, m, row; double v; bool blep = false; double level = 0, corr = 0; };
+    struct Inv { std::string name; int in, src; double vdd, vth, vinPrev = 0; bool high = true; };
     struct Amp { std::string name; int inp, inn, out, p, row; };
 
     int nodeIndex(const std::string& name);    // creates
@@ -57,7 +66,8 @@ private:
     double h = 1.0 / kSimRate;
     std::vector<std::string> nodeNames { "0" };
     std::vector<Res> res; std::vector<Cap> cap; std::vector<Dio> dio; std::vector<Bjt> bjt;
-    std::vector<Src> src; std::vector<Amp> amp;
+    std::vector<Src> src; std::vector<Amp> amp; std::vector<Inv> inv;
+    bool invUpdate(bool atReset);          // true if a gate flipped
     double ampA0 = 1e5, ampGbw = 3e6, ampLo = 0.7, ampHi = 5.3;
     double vcritQ = 0, vcritD = 0;
     int m = 0;                                 // unknowns

@@ -978,6 +978,64 @@ TEST(test_circuit_newton_cap)
     CHECK(std::isfinite(c.v(c.node("a"))) && std::fabs(c.v(c.node("a"))) < 1.0, "clipped below 1 V");
 }
 
+namespace {
+// Time (in samples, interpolated) at which v(node) first rises through level.
+double crossing(const std::vector<double>& y, double level)
+{
+    for (size_t i = 1; i < y.size(); ++i)
+        if (y[i - 1] < level && y[i] >= level) return (double)(i - 1) + (level - y[i - 1]) / (y[i] - y[i - 1]);
+    return -1;
+}
+}
+
+// A NOISE step 0 -> 1 V into 1k / 100n (slow, so the timing reads as the step's first moment): a step that happened half a sample earlier (frac 0.5) reaches
+// half-value half a sample earlier.
+TEST(test_noise_step_fraction)
+{
+    double t[2];
+    for (int k = 0; k < 2; ++k) {
+        Circuit c;
+        CHECK(c.load("NOISE N1 n 0\nR1 n out 1k\nC1 out 0 100n\n"), "load");
+        c.reset();
+        c.setSource(c.source("N1"), 1.0, k == 0 ? 0.0 : 0.5);
+        std::vector<double> y;
+        for (int i = 0; i < 200; ++i) { c.step(); y.push_back(c.v(c.node("out"))); }
+        t[k] = crossing(y, 0.5);
+    }
+    std::printf("     noise step: half-value at %.3f (frac 0) and %.3f (frac 0.5) samples\n", t[0], t[1]);
+    CHECK_NEAR(t[0] - t[1], 0.5, 0.05, "frac 0.5 is half a sample earlier");
+}
+
+// The classic two-gate 4069 astable (R 100k, C 10n, no input clamps, threshold vdd/2, rout ~0): period 2 R C ln 3.
+TEST(test_inv_astable_period)
+{
+    Circuit c;
+    CHECK(c.load("INV U1 x a vdd=6 rout=1\nINV U2 a b vdd=6 rout=1\nC1 b x 10n\nR1 a x 100k\n"), "load");
+    c.reset();
+    std::vector<double> y;
+    for (int i = 0; i < (int)(0.06 * kSimRate); ++i) { c.step(); y.push_back(c.v(c.node("b"))); }
+    std::vector<double> rises;
+    for (size_t i = 1; i < y.size(); ++i)
+        if (y[i - 1] < 3.0 && y[i] >= 3.0) rises.push_back((double)(i - 1) + (3.0 - y[i - 1]) / (y[i] - y[i - 1]));
+    CHECK(rises.size() >= 22, "oscillates (" + std::to_string(rises.size()) + " cycles)");
+    if (rises.size() >= 22) {
+        const double period = (rises[21] - rises[1]) / 20.0 / kSimRate, want = 2 * 100e3 * 10e-9 * std::log(3.0);
+        std::printf("     astable: period %.4f ms (2 R C ln 3 = %.4f ms)\n", period * 1e3, want * 1e3);
+        CHECK_NEAR(period, want, 0.015 * want, "period within 1.5%");
+    }
+}
+
+TEST(test_trig_idle_and_pulse)
+{
+    Circuit c;
+    CHECK(c.load("TRIG T1 t 0 6\nR1 t 0 1k\n"), "load");
+    c.reset();
+    CHECK_NEAR(c.v(c.node("t")), 6.0, 1e-9, "idle at 6 V");
+    c.setSource(c.source("T1"), 0.0);
+    c.step();
+    CHECK_NEAR(c.v(c.node("t")), 0.0, 1e-9, "pulse reads 0 V on the next step");
+}
+
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)
 TEST(test_render_wavs)
 {

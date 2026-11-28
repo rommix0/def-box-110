@@ -91,6 +91,7 @@ double Circuit::value(std::string_view part) const
     for (auto& c : cap) if (c.name == part) return c.c;
     for (auto& q : bjt) if (q.name == part) return q.bf;
     for (auto& d : dio) if (d.name == part) return d.is;
+    for (auto& g : inv) if (g.name == part) return g.vth;
     return std::numeric_limits<double>::quiet_NaN();
 }
 
@@ -137,8 +138,32 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
             }
             continue;
         }
-        const char kind = (char)std::toupper((unsigned char)t[0][0]);
         double val = 0;
+        if (t[0] == "TRIG" || t[0] == "NOISE") {
+            const bool trig = t[0] == "TRIG";
+            if (t.size() != (trig ? 5u : 4u) || (trig && !parseValue(t[4], val))) return fail(lineNo, "expected " + t[0] + " <name> plus minus" + (trig ? " idleVolts" : ""));
+            src.push_back({ t[1], nodeIndex(t[2]), nodeIndex(t[3]), -1, trig ? val : 0.0, !trig });
+            continue;
+        }
+        if (t[0] == "INV") {
+            if (t.size() < 4) return fail(lineNo, "expected INV <name> in out vdd=<V> [vth=<V>] [rout=<ohms>]");
+            double vdd = -1, vth = -1, rout = 400;
+            for (size_t i = 4; i < t.size(); ++i) {
+                const auto eq = t[i].find('=');
+                double v;
+                if (eq == std::string::npos || !parseValue(t[i].substr(eq + 1), v)) return fail(lineNo, "bad parameter " + t[i]);
+                const std::string k = lower(t[i].substr(0, eq));
+                if (k == "vdd") vdd = v; else if (k == "vth") vth = v; else if (k == "rout") rout = v;
+                else return fail(lineNo, "unknown INV parameter " + k);
+            }
+            if (vdd <= 0) return fail(lineNo, "INV needs vdd=<V>");
+            const int drive = nodeIndex("__inv_" + t[1]);
+            src.push_back({ "__inv_" + t[1], drive, 0, -1, vdd, true });
+            res.push_back({ t[1] + ".rout", drive, nodeIndex(t[3]), rout });
+            inv.push_back({ t[1], nodeIndex(t[2]), (int)src.size() - 1, vdd, vth > 0 ? vth : vdd / 2 });
+            continue;
+        }
+        const char kind = (char)std::toupper((unsigned char)t[0][0]);
         switch (kind) {
         case 'R': case 'C':
             if (t.size() != 4 || !parseValue(t[3], val) || val <= 0) return fail(lineNo, "expected " + std::string(1, kind) + "<name> a b value");
@@ -174,6 +199,7 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
         for (auto& c : cap) if (c.name == o.name) { c.c = o.value; found = true; }
         for (auto& q : bjt) if (q.name == o.name) { q.bf = o.value; found = true; }
         for (auto& d : dio) if (d.name == o.name) { d.is = o.value; found = true; }
+        for (auto& g : inv) if (g.name == o.name) { g.vth = o.value; found = true; }
         if (!found) { if (err) *err = "override " + o.name + ": no such part"; return false; }
     }
     // Op-amp pole: 1 S to ground with a capacitor sets the corner at gbw / a0; the gain stage drives it.
@@ -342,8 +368,36 @@ bool Circuit::solve(bool dc, int maxIter)
     return false;
 }
 
+// 4069 gates: a gate whose output disagrees with its input flips. In a step the edge goes into the sample just
+// solved, band-limited from where the input crossed the threshold since the last sample (the pre-edge half of
+// the residual is lost), and the caller re-solves that sample, so a chain of gates settles within one sample as
+// the real (nanosecond) gates do. At reset there's no time axis: one gate flips per pass, at once.
+bool Circuit::invUpdate(bool atReset)
+{
+    bool flipped = false;
+    for (auto& g : inv) {
+        const double vin = v(g.in);
+        if ((vin < g.vth) == g.high) continue;
+        g.high = !g.high;
+        flipped = true;
+        auto& s = src[g.src];
+        const double target = g.high ? g.vdd : 0.0;
+        if (atReset) { s.v = s.level = target; s.corr = 0; return true; }
+        double frac = 0;
+        if ((g.vinPrev < g.vth) != (vin < g.vth) && vin != g.vinPrev)
+            frac = std::clamp((vin - g.vth) / (vin - g.vinPrev), 0.0, 0.999);
+        const double d = target - s.level;
+        s.v = target - d * (1 - frac) * (1 - frac) / 2;
+        s.corr = 0;
+        s.level = target;
+    }
+    return flipped;
+}
+
 void Circuit::reset()
 {
+    for (auto& g : inv) { g.high = true; src[g.src].v = g.vdd; }
+    for (auto& s : src) { s.level = s.v; s.corr = 0; }
     std::fill(x.begin(), x.end(), 0.0);
     for (auto& d : dio) d.vd = 0;
     for (auto& q : bjt) q.vbe = q.vbc = 0;
@@ -361,22 +415,39 @@ void Circuit::reset()
         }
         for (size_t i = 0; i < src.size(); ++i) src[i].v = full[i];
     }
+    // Settle the gates one at a time (all at once, a ring of gates flips in lockstep forever).
+    for (int pass = 0; pass < 2 * (int)inv.size() + 1; ++pass) { invUpdate(true); solve(true, 200); }
+    for (auto& g : inv) g.vinPrev = v(g.in);
     for (auto& c : cap) { c.v = v(c.a) - v(c.b); c.i = 0; }
 }
 
 void Circuit::step()
 {
     if (!solve(false, kMaxIter)) ++nCap;
+    for (int pass = 0; pass < 4 && invUpdate(false); ++pass)
+        if (!solve(false, kMaxIter)) ++nCap;
+    for (auto& g : inv) g.vinPrev = v(g.in);
     for (auto& c : cap) {
         const double vn = v(c.a) - v(c.b);
         c.i = c.geq * (vn - c.v) - c.i;
         c.v = vn;
     }
+    for (auto& s : src) if (s.blep) { s.v = s.level + s.corr; s.corr = 0; }
 }
 
-void Circuit::setSource(int idx, double volts, double /*frac*/)
+// Band-limited sources run one sample late: s.v is the ideal level one sample ago plus its polyBLEP residual.
+// A step of d that happened frac before the next step's time adds d frac^2 / 2 to that (pre-edge) sample and
+// -d (1 - frac)^2 / 2 to the following one.
+void Circuit::setSource(int idx, double volts, double frac)
 {
-    if (idx >= 0 && idx < (int)src.size()) src[idx].v = volts;
+    if (idx < 0 || idx >= (int)src.size()) return;
+    auto& s = src[idx];
+    if (!s.blep) { s.v = volts; return; }
+    const double d = volts - s.level;
+    if (d == 0) return;
+    s.v += d * frac * frac / 2;
+    s.corr -= d * (1 - frac) * (1 - frac) / 2;
+    s.level = volts;
 }
 
 } // namespace defbox
