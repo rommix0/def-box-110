@@ -13,7 +13,6 @@ from scipy.io import wavfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import compare as C  # noqa: E402
-import voicefit as V  # noqa: E402
 
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build")
 PEAK = 10 ** (-1 / 20)
@@ -24,8 +23,8 @@ def load_norm(path):
     x = x.astype(float)
     if x.ndim > 1:
         x = x.mean(axis=1)
-    if sr != V.SR:
-        sys.exit(f"{path}: {sr} Hz, expected {V.SR}")
+    if sr != C.SR:
+        sys.exit(f"{path}: {sr} Hz, expected {C.SR}")
     o = max(0, int(np.argmax(np.abs(x) > 0.05 * np.abs(x).max())) - 44)  # start 1 ms before onset
     x = x[o:]
     return PEAK * x / np.abs(x).max()
@@ -33,16 +32,16 @@ def load_norm(path):
 
 def write(path, x):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    wavfile.write(path, V.SR, np.round(np.clip(x, -1, 1) * 32767).astype(np.int16))
+    wavfile.write(path, C.SR, np.round(np.clip(x, -1, 1) * 32767).astype(np.int16))
     print("wrote", os.path.abspath(path))
 
 
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    gap = np.zeros(V.SR // 2)
+    gap = np.zeros(C.SR // 2)
     for voice in sys.argv[1:]:
-        orig = load_norm(os.path.join(V.REF, C.PAIRS[voice][0]))
+        orig = load_norm(os.path.join(C.REF, C.PAIRS[voice][0]))
         ours = load_norm(os.path.join(BUILD, "renders", f"{voice}.wav"))
         write(os.path.join(BUILD, "ab", f"{voice}_ab.wav"), np.concatenate([orig, gap, ours, gap] * 3))
 

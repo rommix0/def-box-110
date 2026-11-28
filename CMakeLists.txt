@@ -21,3 +21,8 @@ target_include_directories(defbox_engine PUBLIC src/engine)
 add_executable(engine_tests tests/engine_tests.cpp)
 target_link_libraries(engine_tests PRIVATE defbox_engine)
 set_target_properties(engine_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+
+# voicesim: renders one voice through the engine with part overrides (tools/tune.py drives it).
+add_executable(voicesim tools/voicesim.cpp)
+target_link_libraries(voicesim PRIVATE defbox_engine)
+set_target_properties(voicesim PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})

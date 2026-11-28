@@ -4,11 +4,15 @@ Usage: python -P tools/compare.py <renders_dir> <reference_dir>
 Renders come from engine_tests (build/renders/*.wav); references are DR110*.WAV.
 Voices without a render yet are skipped.
 """
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
 from scipy.io import wavfile
+
+SR = 44100
+REF = os.environ.get("DEFBOX_REF", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "DR-110", "samples_ref"))
 
 PAIRS = {  # render name -> (reference file, tonal band Hz)
     "bd": ("DR110KIK.WAV", (40, 200)),
