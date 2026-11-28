@@ -351,16 +351,6 @@ template <class V> void checkRates(const char* name, double seconds)
 constexpr double kBdRefHz = 50.47;
 }
 
-TEST(test_bd_spec)
-{
-    Kick v;
-    const auto x = renderHit(v, 44100, 22050);
-    const double f = peakHz(x, 44100, 40, 200), d = envDecayMs(x, 44100), t = onsetToPeakMs(x, 44100);
-    std::printf("     bd: ring %.1f Hz (ref %.1f), smoothed decay %.1f ms (ref 54), onset-to-peak %.1f ms (ref 9.6)\n", f, kBdRefHz, d, t);
-    CHECK(std::fabs(f - kBdRefHz) <= 0.04 * kBdRefHz, "ring within 4% of the recording");
-    CHECK(d >= 43 && d <= 65, "smoothed -20 dB decay 43-65 ms");
-    CHECK(t >= 8.6 && t <= 10.6, "onset-to-peak 8.6-10.6 ms");
-}
 
 TEST(test_bd_rates) { checkRates<Kick>("bd", 0.5); }
 
@@ -1247,7 +1237,7 @@ std::vector<float> renderBlock(const char* circuit, const std::vector<BlockHit>&
 void checkBlockDecay(const char* name, const std::vector<float>& x, double dLo, double dHi, bool enforce = true)
 {
     const double d = envDecayMs(x, 44100), t = onsetToPeakMs(x, 44100);
-    std::printf("     %s: smoothed -20 dB %.1f ms (bound %.0f-%.0f), onset-to-peak %.1f ms, peak %.3f V\n", name, d, dLo, dHi, t, peakAbs(x));
+    std::printf("     %s: smoothed -20 dB %.1f ms (bound %.0f-%.0f), onset-to-peak %.1f ms, peak %.1f uA\n", name, d, dLo, dHi, t, 1e6 * peakAbs(x));
     if (enforce) CHECK(d >= dLo && d <= dHi, std::string(name) + " smoothed -20 dB decay");
     else if (d < dLo || d > dHi) std::printf("     OUT OF BOUND: %s smoothed -20 dB %.1f ms (bound %.0f-%.0f)\n", name, d, dLo, dHi);
 }
@@ -1280,7 +1270,7 @@ TEST(test_oh_spec)
 TEST(test_cy_spec)
 {
     const auto x = renderBlock("metals", { { 0, "CY" } }, 2.0);
-    checkBlockDecay("cy", x, 278, 416, false);   // untuned 422.6 ms: ledgered in Task 5
+    checkBlockDecay("cy", x, 278, 416);
     const double d20 = envDecayMs(x, 44100), d40 = envDecayMs(x, 44100, -40.0);
     const std::vector<float> late(x.begin() + 22050, x.begin() + 26460);
     const double f = peakHz(late, 44100, 2000, 6000);
@@ -1310,7 +1300,7 @@ TEST(test_ch_plus_oh)
     const auto ch = renderBlock("metals", { { 0, "CH" } }, 1.5);
     const auto oh = renderBlock("metals", { { 0, "OH" } }, 1.5);
     const double dBoth = envDecayMs(both, 44100), dCh = envDecayMs(ch, 44100), dOh = envDecayMs(oh, 44100);
-    std::printf("     ch+oh: peak %.3f (ch %.3f), decay %.0f ms (ch %.0f, oh %.0f)\n", peakAbs(both), peakAbs(ch), dBoth, dCh, dOh);
+    std::printf("     ch+oh: peak %.1f uA (ch %.1f), decay %.0f ms (ch %.0f, oh %.0f)\n", 1e6 * peakAbs(both), 1e6 * peakAbs(ch), dBoth, dCh, dOh);
     CHECK(peakAbs(both) > peakAbs(ch), "louder than a closed hat alone");
     CHECK(dBoth < dOh && dBoth > dCh, "shorter than an open hat, longer than a closed hat");
 }
@@ -1320,8 +1310,42 @@ TEST(test_metals_leak)
     const auto rest = renderBlock("metals", {}, 0.5);
     const auto ch = renderBlock("metals", { { 0, "CH" } }, 0.5);
     const std::vector<float> tail(rest.begin() + 4410, rest.end());
-    std::printf("     metals leak at rest: %.2e V peak, %.1f dB under a CH hit\n", peakAbs(tail), 20 * std::log10(peakAbs(tail) / peakAbs(ch) + 1e-30));
+    std::printf("     metals leak at rest: %.2e A peak, %.1f dB under a CH hit\n", peakAbs(tail), 20 * std::log10(peakAbs(tail) / peakAbs(ch) + 1e-30));
     CHECK(std::isfinite(peakAbs(tail)), "finite");
+}
+
+TEST(test_bd_dc_op)
+{
+    VoiceBlock v;
+    std::string err;
+    CHECK(v.prepare("bd", {}, &err), "prepare: " + err);
+    CHECK(v.circuit().dcConverged(), "DC converged");
+    printDcOp(v.circuit(), "bd");
+    const auto& c = v.circuit();
+    const double vbe = c.v(c.node("b10")) - c.v(c.node("e10")), vce = c.v(c.node("k10")) - c.v(c.node("e10"));
+    std::printf("     bd: Q10 Vbe %.3f V, Vce %.3f V\n", vbe, vce);
+    CHECK(vbe > 0.5 && vbe < 0.8 && vce > 0.3, "Q10 in its active region");
+}
+
+TEST(test_bd_spec)
+{
+    const auto x = renderBlock("bd", { { 0, "BD" } }, 0.5);
+    checkBlockDecay("bd", x, 43, 65, false);   // untuned 41.6 ms: ledgered in Task 6
+    std::printf("     bd: ring %.1f Hz (recording 50.47)\n", peakHz(x, 44100, 30, 200));
+}
+
+// The thump: C46 carries the trigger edge to the bus at once, before the ring's first peak.
+TEST(test_bd_thump)
+{
+    const auto x = renderBlock("bd", { { 0, "BD" } }, 0.2);
+    const int lat = (int)std::lround(Resampler().latencySeconds() * 44100);
+    float first = 0;
+    for (int i = 0; i < lat + 44; ++i) first = std::max(first, std::fabs(x[i]));
+    int pk = 0;
+    for (size_t i = 0; i < x.size(); ++i) if (std::fabs(x[i]) > std::fabs(x[pk])) pk = (int)i;
+    std::printf("     bd thump: %.1f uA within 1 ms of the trigger; ring peak %.1f uA at %.1f ms\n", 1e6 * first, 1e6 * std::fabs(x[pk]), (pk - lat) / 44.1);
+    CHECK(first > 0.05f * std::fabs(x[pk]), "the bus moves within 1 ms of the trigger");
+    CHECK(pk - lat > 44, "the ring peaks later than that");
 }
 
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)

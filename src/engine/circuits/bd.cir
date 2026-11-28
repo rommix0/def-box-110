@@ -1,0 +1,27 @@
+* Bass drum (Q10). Read from the voicing board.
+* Input: TRIG BD = the CPU's active-low 1 ms line (6 V idle).
+* Output: "out" = the drum bus side of R86 and C46, held near ground by RSENSE: the block reports the current
+* it drives into the bus (the bus itself, the balance pot and the other voices are cut off).
+* Q10 is a phase-shift oscillator biased just below oscillation: collector, C41, the C40 / C39 / C38 ladder
+* (R65 / R64 / R66 to ground), base. The trigger, shaped by R68 / C44, kicks the ladder through R67 and also
+* reaches the bus directly through C46: the thump.
+VB2 b2 0 6
+TRIG BD bd 0 6
+R68 bd a 68k
+C44 a 0 22n
+C46 a out 22n
+R67 a l3 68k
+C41 l1 k10 33n
+R65 l1 0 68k
+C40 l1 l2 33n
+R64 l2 0 68k
+C39 l2 l3 33n
+R66 l3 0 68k
+C38 l3 b10 33n
+R69 k10 b10 2.2meg
+Q10 k10 b10 e10 NPN
+R70 e10 0 470
+R87 b2 k10 10k
+C45 k10 o45 68n
+R86 o45 out 15k
+RSENSE out 0 100

@@ -2,7 +2,6 @@
 #include "Circuits.h"
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 
 namespace defbox {
 
@@ -55,9 +54,9 @@ bool VoiceBlock::prepare(std::string_view circuit, const std::vector<PartOverrid
     sHat = c.source("VHAT");
     sCym = c.source("VCYM");
     sNoise = c.source("N");
-    rMix = 0;
-    if (const auto at = text.find("* rmix="); at != std::string_view::npos) rMix = std::atof(std::string(text.substr(at + 7, 16)).c_str());
-    if (rMix <= 0) { if (err) *err = std::string(circuit) + ": needs a \"* rmix=<ohms>\" header line"; return false; }
+    const double rs = c.value("RSENSE");
+    if (!(rs > 0)) { if (err) *err = std::string(circuit) + ": needs RSENSE from out to ground"; return false; }
+    gSense = 1.0 / rs;
     idle.resize(c.sourceCount());
     for (int i = 0; i < c.sourceCount(); ++i) idle[i] = c.sourceValue(i);
     active.assign(c.sourceCount(), 0);
@@ -104,7 +103,7 @@ double VoiceBlock::step(const SourcesBlock& src)
     if (sNoise >= 0) { const NoiseEdge e = src.edge(); if (e.fired) c.setSource(sNoise, e.volts, e.frac); }
     c.step();
     ++t;
-    return c.v(nOut);
+    return c.v(nOut) * gSense;
 }
 
 } // namespace defbox

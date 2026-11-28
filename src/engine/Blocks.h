@@ -49,9 +49,11 @@ private:
     long long nClocks = 0;
 };
 
-// One voice netlist (metals, bd, sd, cp): its TRIG lines, its inputs and its output node "out".
+// One voice netlist (metals, bd, sd, cp): its TRIG lines, its inputs and its output.
 // Inputs a netlist may declare, set every sample from the SourcesBlock: VHAT (IC5a output), VCYM (IC5b output),
-// NOISE N (the register's Q18). Its header line "* rmix=<ohms>" gives the Thevenin resistance at "out".
+// NOISE N (the register's Q18). Output: node "out" with RSENSE (about 100 ohms) to ground, standing in for the
+// mix bus: step() returns the current the voice drives into it (its Norton current), so voices sharing a bus
+// add up as they do on the board, whatever path they reach it by (a resistor, or BD's C46).
 class VoiceBlock {
 public:
     bool prepare(std::string_view circuit, const std::vector<PartOverride>& ov = {}, std::string* err = nullptr);
@@ -60,9 +62,8 @@ public:
     void fire(int line, double delayMs = 0); // schedules that line's pulse; up to 8 pending, the oldest dropped first
     void cancel();                           // drops every pending pulse (lines go idle)
     void setPulseMs(double ms);              // default 1.0, clamped to 0.5-10
-    double step(const SourcesBlock& src);    // one kSimRate sample; returns v("out")
+    double step(const SourcesBlock& src);    // one kSimRate sample; returns the current into the bus, amps
     const Circuit& circuit() const { return c; }
-    double rmix() const { return rMix; }
 
 private:
     struct Pending { int line; long long start, end; };
@@ -74,7 +75,7 @@ private:
     Pending pend[kPending] {};
     int nPend = 0;
     long long t = 0;
-    double pulseMs = 1.0, rMix = 0;
+    double pulseMs = 1.0, gSense = 0;        // 1 / RSENSE
 };
 
 } // namespace defbox
