@@ -50,12 +50,10 @@ private:
     long long nClocks = 0;
 };
 
-// One voice netlist (metals, bd, sd, cp): its TRIG lines, its inputs and its output.
+// One voice netlist (metals, bd, sdcp): its TRIG lines, its inputs and its outputs.
 // Inputs a netlist may declare, set every sample from the SourcesBlock: VHAT (IC5a output), VCYM (IC5b output),
-// NOISE N (the register's Q18). Output: node "out" with RSENSE (about 100 ohms) to ground, standing in for the
-// mix bus: step() returns the current the voice drives into it (its Norton current), so voices sharing a bus
-// add up as they do on the board, whatever path they reach it by (a resistor, or BD's C46). A block may have a
-// second output, node "out2" with RSENSE2 (the clap, in the snare's block).
+// NOISE N (the register's Q18). Outputs: node "out" (and optionally "out2"), each loaded inside the netlist by
+// what its mix node presents with the other voices silent, so voices on one node add up (superposition).
 class VoiceBlock {
 public:
     bool prepare(std::string_view circuit, const std::vector<PartOverride>& ov = {}, std::string* err = nullptr);
@@ -64,8 +62,8 @@ public:
     void fire(int line, double delayMs = 0); // schedules that line's pulse; up to 8 pending, the oldest dropped first
     void cancel(int line);                   // drops that line's pending pulses (it goes idle)
     void setPulseMs(double ms);              // default 1.0, clamped to 0.5-10
-    double step(const SourcesBlock& src);    // one kSimRate sample; returns the current into the bus, amps
-    double current2() const { return i2; }   // the second output's current this sample (0 without one)
+    double step(const SourcesBlock& src);    // one kSimRate sample; returns v(out), volts
+    double out2() const { return i2; }       // v(out2) this sample (0 without one)
     const Circuit& circuit() const { return c; }
     void setReference(bool r) { c.setReference(r); reference = r; }
     bool sleeping() const { return asleep; }
@@ -81,10 +79,10 @@ private:
     Pending pend[kPending] {};
     int nPend = 0;
     long long t = 0;
-    double pulseMs = 1.0, gSense = 0, gSense2 = 0, i2 = 0; // 1 / RSENSE, 1 / RSENSE2
-    // Sleep: after kQuietMs with every output under kQuietAmps and no pulse pending the block stops solving and
+    double pulseMs = 1.0, i2 = 0;
+    // Sleep: after kQuietMs with every output under kQuietVolts and no pulse pending the block stops solving and
     // outputs 0; the next pulse wakes it at its DC operating point (where it had settled anyway).
-    static constexpr double kQuietAmps = 1e-10, kQuietMs = 50;
+    static constexpr double kQuietVolts = 1e-7, kQuietMs = 50;
     bool asleep = false, reference = false;
     long long quiet = 0;
     double lastHat = 3, lastCym = 3, lastNoise = 0;

@@ -37,9 +37,10 @@ public:
     int latencySamples() const { return rs[0].latencyHost(); } // resampler delay, host samples
 
     static constexpr int kQueue = 64;
-    // Voice currents (amps into the mix bus) to the output stage's units: the loudest single voice (the snare,
-    // whose trigger click peaks at about 480 uA) peaks near 0.5 in main at volume 1, balance centre.
-    static constexpr double kAmpsToFloat = 1000.0;
+    // Bus volts to the output stage's units. The drum and metals buses reach the wiper (where the clap joins)
+    // through VR2's halves: about 0.4 at balance centre (10k into about 6.8k). kVoltsToFloat: the loudest single
+    // voice peaks near 0.5 in main at volume 1, balance centre.
+    static constexpr double kPotToWiper = 0.4, kVoltsToFloat = 1.0;
 
 private:
     struct Pending { int offset; uint8_t mask; };

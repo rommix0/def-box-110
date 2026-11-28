@@ -1,9 +1,9 @@
 * Snare drum and hand clap (Q11-Q16, Q24): one block, because both drive the noise through one VCA, Q12
 * (the snare's envelope through D9, the clap's through D14 / D15). Read from the voicing board.
 * Inputs: TRIG SD / CPI / CPII = the CPU's active-low lines (6 V idle); NOISE N = the register's Q18.
-* Outputs, each held near ground by its sense resistor (the block reports currents):
-*   "out"  (RSENSE)  = the drum bus: the snare's noise (C37 / R85), tone (C34 / R71) and trigger thump (R72 / C36).
-*   "out2" (RSENSE2) = the balance pot's wiper: the clap (Q24's collector through R121 / C59).
+* Outputs, each with the load its node presents with the other voices silent (superposition):
+*   "out"  = the drum bus: the snare's noise (C37 / R85), tone (C34 / R71) and trigger thump (R72 / C36).
+*   "out2" = the balance pot's wiper: the clap (Q24's collector through R121 / C59).
 VB2 b2 0 6
 TRIG SD sd 0 6
 TRIG CPI cpi 0 6
@@ -52,7 +52,15 @@ R71 o34 out 10k
 * Trigger thump straight to the bus.
 R72 sd o36 33k
 C36 o36 out 2.2n
-RSENSE out 0 100
+* Drum bus load: the kick's R86 / C45 (to Q10's collector, R87 to the rail), C46 (to C44 / R68), and VR2's half
+* on to the wiper's load, at balance centre.
+RL86 out l86 15k
+CL45 l86 l87 68n
+RL87 l87 0 10k
+CL46 out la 22n
+CL44 la 0 22n
+RL68 la 0 68k
+RPOT out 0 16.6k
 
 * Clap, bursts: each CPI pulse makes Q16 charge C48 (check point 10; R108 discharges it fast) through R110;
 * R111 into node p, which reaches Q12 through D14.
@@ -91,4 +99,9 @@ Q24 k24 b24 0 NPN
 R120 b2 k24 10k
 R121 k24 o121 33k
 C59 o121 out2 2.2n
-RSENSE2 out2 0 100
+* Wiper load: R116 15k, R118 180k + the volume pot (50k), and VR2's halves (10k each) to the drum and metals
+* buses (about 3k each beyond), at balance centre.
+RL116 out2 0 15k
+RL118 out2 0 230k
+RLD out2 0 13k
+RLM out2 0 13.6k

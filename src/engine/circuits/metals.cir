@@ -2,8 +2,8 @@
 * Inputs (block boundaries):
 *   VHAT = IC5a output, VCYM = IC5b output (op-amp outputs; DC about 3 V, set every sample by the engine).
 *   TRIG CH / OH / CY = the CPU's active-low 1 ms lines (6 V idle).
-* Output: "out" = the metals bus side of R88 and R89, held near ground by RSENSE: the block reports the current
-* it drives into the bus (the bus, the balance pot and the other voices are cut off).
+* Output: "out" = the metals bus (VR2's top end), loaded by VR2's half (10k) on to the wiper's load (about 6.9k),
+* at balance centre.
 * The swing VCAs: each envelope reaches Q7's collector through a diode and a resistor, and Q7 (driven by the
 * hat signal on its base) pulls current through it. The chopped current shows up on the envelope nodes
 * themselves (5, 6 and m), which C25, C23 and C22 sum into the C24/R50 high-pass around follower Q8.
@@ -87,4 +87,4 @@ C30 n9 r74 470p
 R74 r74 0 68k
 C42 r74 o9 470p
 R89 o9 out 10k
-RSENSE out 0 100
+RPOT out 0 16.9k

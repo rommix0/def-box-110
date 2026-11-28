@@ -53,11 +53,11 @@ void Engine::process(float* main, float* const* own, int n)
         }
         for (int k = rs[0].need(); k > 0; --k) {
             src.step();
-            const double iBd = bd.step(src), iSd = sdcp.step(src), iCp = sdcp.current2(), iM = metals.step(src);
-            rs[OBD].push((float)(kAmpsToFloat * iBd));
-            rs[OSD].push((float)(kAmpsToFloat * iSd));
-            rs[OCP].push((float)(kAmpsToFloat * iCp));
-            rs[OMetals].push((float)(kAmpsToFloat * iM));
+            const double vBd = bd.step(src), vSd = sdcp.step(src), vCp = sdcp.out2(), vM = metals.step(src);
+            rs[OBD].push((float)(kVoltsToFloat * kPotToWiper * vBd));
+            rs[OSD].push((float)(kVoltsToFloat * kPotToWiper * vSd));
+            rs[OCP].push((float)(kVoltsToFloat * vCp));
+            rs[OMetals].push((float)(kVoltsToFloat * kPotToWiper * vM));
         }
         float v[4];
         for (int k = 0; k < 4; ++k) v[k] = rs[k].pop();

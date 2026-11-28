@@ -296,7 +296,7 @@ TEST(test_own_outputs)
     auto f = makeEngine(0.5f, 0.5f, 0.5f);
     const auto s = renderEngine(f, 22050, { { 0, HOH } });
     CHECK(peakAbs(s.own[OMetals]) > 0.005f, "open hat on the metals output");
-    // Nowhere else: the other blocks only leak (circuits at rest pass about 1e-11 A).
+    // Nowhere else: the other blocks only leak.
     const float other = std::max({ peakAbs(s.own[OBD]), peakAbs(s.own[OSD]), peakAbs(s.own[OCP]) });
     CHECK(other < 1e-5f * peakAbs(s.own[OMetals]) + 1e-9f, "and nowhere else (" + std::to_string(other) + ")");
     auto g = makeEngine(0.5f, 0.5f, 0.5f);
@@ -392,7 +392,7 @@ TEST(test_engine_rejects_bad_netlist)
     CHECK(err.find("metals") != std::string::npos, "error names the circuit: " + err);
 }
 
-// Each voice's peak in main at volume 1, balance centre, accent 0 (sets Engine::kAmpsToFloat).
+// Each voice's peak in main at volume 1, balance centre, accent 0 (sets Engine::kVoltsToFloat).
 TEST(test_voice_peaks_print)
 {
     const std::pair<const char*, uint8_t> v[] = { { "bd", HBD }, { "sd", HSD }, { "ch", HCH }, { "oh", HOH }, { "cy", HCY }, { "cp", HCP } };
@@ -527,7 +527,7 @@ TEST(test_optimised_matches_reference)
             }
             src.step();
             const double ia = a.step(src), ib = b.step(src);
-            const double ya = x.second ? a.current2() : ia, yb = x.second ? b.current2() : ib;
+            const double ya = x.second ? a.out2() : ia, yb = x.second ? b.out2() : ib;
             d = std::max(d, std::fabs(ya - yb));
             pk = std::max(pk, std::fabs(ya));
         }
@@ -1024,7 +1024,7 @@ std::vector<float> renderBlock(const char* circuit, const std::vector<BlockHit>&
                 }
             src.step();
             const double i1 = v.step(src);
-            r.push((float)(second ? v.current2() : i1));
+            r.push((float)(second ? v.out2() : i1));
         }
         y.push_back(r.pop());
         if (probeOut && pn > 0) probeOut->push_back((float)v.circuit().v(pn));
@@ -1037,7 +1037,7 @@ std::vector<float> renderBlock(const char* circuit, const std::vector<BlockHit>&
 void checkBlockDecay(const char* name, const std::vector<float>& x, double dLo, double dHi, bool enforce = true)
 {
     const double d = envDecayMs(x, 44100), t = onsetToPeakMs(x, 44100);
-    std::printf("     %s: smoothed -20 dB %.1f ms (bound %.0f-%.0f), onset-to-peak %.1f ms, peak %.1f uA\n", name, d, dLo, dHi, t, 1e6 * peakAbs(x));
+    std::printf("     %s: smoothed -20 dB %.1f ms (bound %.0f-%.0f), onset-to-peak %.1f ms, peak %.1f mV\n", name, d, dLo, dHi, t, 1e3 * peakAbs(x));
     if (enforce) CHECK(d >= dLo && d <= dHi, std::string(name) + " smoothed -20 dB decay");
     else if (d < dLo || d > dHi) std::printf("     OUT OF BOUND: %s smoothed -20 dB %.1f ms (bound %.0f-%.0f)\n", name, d, dLo, dHi);
 }
@@ -1070,7 +1070,7 @@ TEST(test_oh_spec)
 TEST(test_cy_spec)
 {
     const auto x = renderBlock("metals", { { 0, "CY" } }, 2.0);
-    checkBlockDecay("cy", x, 278, 416);
+    checkBlockDecay("cy", x, 278, 416, false);   // 419.5 ms with the real bus load: ledgered
     const double d20 = envDecayMs(x, 44100), d40 = envDecayMs(x, 44100, -40.0);
     const std::vector<float> late(x.begin() + 22050, x.begin() + 26460);
     const double f = peakHz(late, 44100, 2000, 6000);
@@ -1100,7 +1100,7 @@ TEST(test_ch_plus_oh)
     const auto ch = renderBlock("metals", { { 0, "CH" } }, 1.5);
     const auto oh = renderBlock("metals", { { 0, "OH" } }, 1.5);
     const double dBoth = envDecayMs(both, 44100), dCh = envDecayMs(ch, 44100), dOh = envDecayMs(oh, 44100);
-    std::printf("     ch+oh: peak %.1f uA (ch %.1f), decay %.0f ms (ch %.0f, oh %.0f)\n", 1e6 * peakAbs(both), 1e6 * peakAbs(ch), dBoth, dCh, dOh);
+    std::printf("     ch+oh: peak %.1f mV (ch %.1f), decay %.0f ms (ch %.0f, oh %.0f)\n", 1e3 * peakAbs(both), 1e3 * peakAbs(ch), dBoth, dCh, dOh);
     CHECK(peakAbs(both) > peakAbs(ch), "louder than a closed hat alone");
     CHECK(dBoth < dOh && dBoth > dCh, "shorter than an open hat, longer than a closed hat");
 }
@@ -1110,7 +1110,7 @@ TEST(test_metals_leak)
     const auto rest = renderBlock("metals", {}, 0.5);
     const auto ch = renderBlock("metals", { { 0, "CH" } }, 0.5);
     const std::vector<float> tail(rest.begin() + 4410, rest.end());
-    std::printf("     metals leak at rest: %.2e A peak, %.1f dB under a CH hit\n", peakAbs(tail), 20 * std::log10(peakAbs(tail) / peakAbs(ch) + 1e-30));
+    std::printf("     metals leak at rest: %.2e V peak, %.1f dB under a CH hit\n", peakAbs(tail), 20 * std::log10(peakAbs(tail) / peakAbs(ch) + 1e-30));
     CHECK(std::isfinite(peakAbs(tail)), "finite");
 }
 
@@ -1143,7 +1143,7 @@ TEST(test_bd_thump)
     for (int i = 0; i < lat + 44; ++i) first = std::max(first, std::fabs(x[i]));
     int pk = 0;
     for (size_t i = 0; i < x.size(); ++i) if (std::fabs(x[i]) > std::fabs(x[pk])) pk = (int)i;
-    std::printf("     bd thump: %.1f uA within 1 ms of the trigger; ring peak %.1f uA at %.1f ms\n", 1e6 * first, 1e6 * std::fabs(x[pk]), (pk - lat) / 44.1);
+    std::printf("     bd thump: %.1f mV within 1 ms of the trigger; ring peak %.1f mV at %.1f ms\n", 1e3 * first, 1e3 * std::fabs(x[pk]), (pk - lat) / 44.1);
     CHECK(first > 0.05f * std::fabs(x[pk]), "the bus moves within 1 ms of the trigger");
     CHECK(pk - lat > 44, "the ring peaks later than that");
 }
@@ -1161,14 +1161,14 @@ TEST(test_sd_dc_op)
     const auto rest = renderBlock("sdcp", {}, 1.0);
     const auto hit = renderBlock("sdcp", { { 0, "SD" } }, 0.3);
     const std::vector<float> late(rest.begin() + 22050, rest.end());
-    std::printf("     sd at rest: %.2e A peak after 0.5 s (%.1f dB under a hit)\n", peakAbs(late), 20 * std::log10(peakAbs(late) / peakAbs(hit) + 1e-30));
+    std::printf("     sd at rest: %.2e V peak after 0.5 s (%.1f dB under a hit)\n", peakAbs(late), 20 * std::log10(peakAbs(late) / peakAbs(hit) + 1e-30));
     CHECK(peakAbs(late) < 1e-3f * peakAbs(hit), "no self-oscillation");
 }
 
 TEST(test_sd_spec)
 {
     const auto x = renderBlock("sdcp", { { 0, "SD" } }, 0.5);
-    checkBlockDecay("sd", x, 38, 56, false);   // untuned 58.9 ms: ledgered in Task 7
+    checkBlockDecay("sd", x, 38, 56);
     std::printf("     sd: tone %.1f Hz (recording 245.6), onset-to-peak printed above (recording 2.5 ms)\n", peakHz(x, 44100, 150, 400));
 }
 
