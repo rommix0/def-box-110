@@ -1036,6 +1036,97 @@ TEST(test_trig_idle_and_pulse)
     CHECK_NEAR(c.v(c.node("t")), 0.0, 1e-9, "pulse reads 0 V on the next step");
 }
 
+// ---------------------------------------------------------------- Resampler
+#include "Resampler.h"
+
+namespace {
+// Resample `seconds` of a kSimRate sine (amplitude 1) to hostSr; Hann-windowed amplitude at hz over the
+// last half of the output.
+double resampledAmp(double hostSr, double hz, double seconds, double inHz = -1)
+{
+    Resampler r;
+    r.prepare(hostSr);
+    long long n = 0;
+    const int outN = (int)(seconds * hostSr);
+    std::vector<double> y(outN);
+    const double fin = inHz > 0 ? inHz : hz;
+    for (int k = 0; k < outN; ++k) {
+        for (int i = r.need(); i > 0; --i, ++n) r.push((float)std::sin(2 * kPi * fin * n / kSimRate));
+        y[k] = r.pop();
+    }
+    const int a = outN / 2, len = outN - a;
+    double re = 0, im = 0, ws = 0;
+    for (int i = 0; i < len; ++i) {
+        const double w = 0.5 - 0.5 * std::cos(2 * kPi * i / (len - 1));
+        re += w * y[a + i] * std::cos(2 * kPi * hz * i / hostSr);
+        im -= w * y[a + i] * std::sin(2 * kPi * hz * i / hostSr);
+        ws += w;
+    }
+    return 2 * std::sqrt(re * re + im * im) / ws;
+}
+}
+
+TEST(test_resampler_passband)
+{
+    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        for (double hz : { 100.0, 1000.0, 5000.0, 10000.0, 15000.0, 18000.0 }) {
+            const double db = 20 * std::log10(resampledAmp(sr, hz, 0.4));
+            if (std::fabs(db) > 0.05) std::printf("     resampler @%.0f: %.0f Hz %+.3f dB\n", sr, hz, db);
+            CHECK(std::fabs(db) <= 0.1, "passband within 0.1 dB at " + std::to_string((int)sr) + " / " + std::to_string((int)hz));
+        }
+}
+
+// A 30 kHz tone would alias to 14.1 kHz at 44.1 kHz: at least 80 dB down.
+TEST(test_resampler_alias)
+{
+    const double db = 20 * std::log10(resampledAmp(44100, 44100 - 30000, 0.4, 30000) + 1e-30);
+    std::printf("     resampler: 30 kHz -> %.1f dB at 14.1 kHz\n", db);
+    CHECK(db <= -80, "alias at least 80 dB down");
+}
+
+TEST(test_resampler_latency)
+{
+    for (double sr : { 44100.0, 48000.0, 96000.0 }) {
+        Resampler r;
+        r.prepare(sr);
+        long long n = 0;
+        std::vector<float> y;
+        for (int k = 0; k < (int)(0.01 * sr); ++k) {
+            for (int i = r.need(); i > 0; --i, ++n) r.push(n == 0 ? 1.0f : 0.0f);
+            y.push_back(r.pop());
+        }
+        int at = 0;
+        for (size_t i = 0; i < y.size(); ++i) if (std::fabs(y[i]) > std::fabs(y[at])) at = (int)i;
+        std::printf("     resampler @%.0f: impulse peak at %d, latency %.2f host samples (%.3f ms)\n", sr, at, r.latencySeconds() * sr, r.latencySeconds() * 1e3);
+        CHECK(std::fabs(at - r.latencySeconds() * sr) <= 1.0, "peak at the stated latency");
+        CHECK(std::abs(r.latencyHost() - (int)std::lround(r.latencySeconds() * sr)) == 0, "latencyHost rounds latencySeconds");
+    }
+}
+
+// The internal/host ratio is not an integer at 44.1 kHz; counting is exact, so a minute shows no drift.
+TEST(test_resampler_no_drift)
+{
+    Resampler r;
+    r.prepare(44100);
+    long long pushed = 0;
+    const long long pops = 60LL * 44100;
+    for (long long k = 0; k < pops; ++k) {
+        for (int i = r.need(); i > 0; --i, ++pushed) r.push(0.0f);
+        r.pop();
+    }
+    const long long want = (pops - 1) * 192000 / 44100 + 1;
+    CHECK(std::llabs(pushed - want) <= 1, "pushes " + std::to_string(pushed) + " vs " + std::to_string(want));
+}
+
+TEST(test_resampler_odd_rates)
+{
+    for (double sr : { 22050.0, 384000.0 }) {
+        const double a = resampledAmp(sr, 1000, 0.2);
+        std::printf("     resampler @%.0f: 1 kHz at %+.3f dB\n", sr, 20 * std::log10(a));
+        CHECK(std::isfinite(a) && std::fabs(20 * std::log10(a)) <= 0.5, "1 kHz level within 0.5 dB at " + std::to_string((int)sr));
+    }
+}
+
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)
 TEST(test_render_wavs)
 {
