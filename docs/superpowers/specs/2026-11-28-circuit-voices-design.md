@@ -177,10 +177,10 @@ netlist and solver.
 - The netlists are text files in `src/engine/circuits/`, one per block, and are
   **compiled into the binary** (CMake turns them into string constants). They are parsed
   once in `prepare`.
-  - Designer's call: a netlist is a functional description of the circuit (part names,
-    values, connections), not a copy of the drawing, so it can live in the AGPL repo the
-    way the piece-1 comments name part numbers. Correct me if you'd rather keep them
-    outside.
+  - **The user's call (2026-11-28): the netlists live in the repo.** A netlist is our own
+    functional description of the circuit (part names, values, connections), not a copy
+    of the drawing. The manuals, schematic images (and any crops or traces of them), the
+    waveform page and the recordings stay outside the repo, as before.
 - Every line that rests on a reading the schematic can't settle carries a `; reading:`
   comment naming the doubt.
 - **Transcribing the schematic** is the first real work of every block. The builder reads
@@ -309,7 +309,7 @@ engine, output stage and tools.
   gain, one pole and rail limits.
 - The 4069 gates are ideal threshold switches with band-limited edges placed between
   samples.
-- Netlists live in the repo as text and are compiled into the binary.
+- Netlists are compiled into the binary (that they live in the repo is the user's call).
 - Python drives the C++ solver for tuning; there is no Python twin.
 - The first listening round is untuned: schematic values only. The exception is the
   sources, whose periods are tuned to the recordings first.
