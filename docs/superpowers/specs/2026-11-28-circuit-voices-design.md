@@ -1,6 +1,6 @@
 # Def Box 110, piece 1b: circuit-simulated voices (design)
 
-Date: 2026-11-28. Status: draft, awaiting approval.
+Date: 2026-11-28. Status: approved 2026-11-28.
 
 This replaces the **voice models** of piece 1 (`2026-11-28-voices-design.md`). Everything
 else in that document still holds unless this one says otherwise: identity, naming rules,
