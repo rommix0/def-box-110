@@ -90,13 +90,14 @@ void VoiceBlock::wake()
     quiet = 0;
 }
 
-void VoiceBlock::fire(int ln, double delayMs)
+void VoiceBlock::fire(int ln, double delayMs, double widthMs)
 {
     if (ln < 0) return;
     if (asleep) wake();
     if (nPend == kPending) { std::copy(pend + 1, pend + kPending, pend); --nPend; }
     const long long start = t + std::llround(delayMs * 0.001 * kSimRate);
-    pend[nPend++] = { ln, start, start + std::max(1LL, std::llround(pulseMs * 0.001 * kSimRate)) };
+    const double w = widthMs > 0 ? std::clamp(widthMs, 0.5, 10.0) : pulseMs;
+    pend[nPend++] = { ln, start, start + std::max(1LL, std::llround(w * 0.001 * kSimRate)) };
 }
 
 void VoiceBlock::cancel(int ln)
@@ -111,8 +112,8 @@ void fireClap(VoiceBlock& v, const ClapTiming& t)
     const int cpi = v.line("CPI"), cpii = v.line("CPII");
     v.cancel(cpi);
     v.cancel(cpii);
-    for (double ms : t.cpiMs) v.fire(cpi, ms);
-    v.fire(cpii, t.cpiiMs);
+    for (double ms : t.cpiMs) v.fire(cpi, ms, t.pulseMs);
+    v.fire(cpii, t.cpiiMs, t.pulseMs);
 }
 
 void VoiceBlock::setPulseMs(double ms) { pulseMs = std::clamp(ms, 0.5, 10.0); }

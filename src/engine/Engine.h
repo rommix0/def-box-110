@@ -18,7 +18,9 @@ enum Out { OBD, OSD, OCP, OMetals };
 struct Tuning {
     enum Block { Sources, Bd, SdCp, Metals, kBlocks };
     std::vector<PartOverride> parts[kBlocks];  // per netlist: sources, bd, sdcp (snare and clap), metals
-    double pulseMs = 1.0;                      // CPU trigger pulse, 0.5-10 ms
+    // CPU trigger pulse, 0.5-10 ms: 1.33 ms, from the kick recording (its pulse-end edge sits 1.33 ms after onset;
+    // the drawing says 1 ms). The clap's train has its own width (ClapTiming).
+    double pulseMs = 1.33;
     ClapTiming clap;
     bool reference = false;                    // true: every CPU optimisation off (null tests)
 };

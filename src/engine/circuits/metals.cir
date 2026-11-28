@@ -56,7 +56,7 @@ C22 m j 1n
 * Cymbal, long part: D2 charges C18 from Q5's collector (check point 8); follower Q6 drives R45 / C21 / R47 to
 * node 9, which reaches Q9's collector through D6.
 D2 n8 c18
-C18 c18 0 1.1u      ; drawn 1u (electrolytic), +10%: the cymbal tail follows the recording within ~1.4 dB to 1.2 s (round 6: "dampens too early")
+C18 c18 0 0.91u     ; drawn 1u (electrolytic), -9%: with the 1.33 ms CPU pulse, the cymbal tail follows the recording within ~2 dB to 1.2 s
 R44 c18 0 680k
 Q6 b1 c18 e6 NPN
 R45 e6 c21 33k

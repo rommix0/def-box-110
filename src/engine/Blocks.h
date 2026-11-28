@@ -59,9 +59,10 @@ public:
     bool prepare(std::string_view circuit, const std::vector<PartOverride>& ov = {}, std::string* err = nullptr);
     void reset();                            // lines idle, no pending pulses, DC operating point
     int line(std::string_view name) const;   // TRIG element index, -1 if absent
-    void fire(int line, double delayMs = 0); // schedules that line's pulse; up to 8 pending, the oldest dropped first
+    // Schedules that line's pulse (widthMs <= 0: the block's pulse width); up to 8 pending, the oldest dropped first.
+    void fire(int line, double delayMs = 0, double widthMs = 0);
     void cancel(int line);                   // drops that line's pending pulses (it goes idle)
-    void setPulseMs(double ms);              // default 1.0, clamped to 0.5-10
+    void setPulseMs(double ms);              // default 1.33, clamped to 0.5-10
     double step(const SourcesBlock& src);    // one kSimRate sample; returns v(out), volts
     double out2() const { return i2; }       // v(out2) this sample (0 without one)
     const Circuit& circuit() const { return c; }
@@ -79,7 +80,7 @@ private:
     Pending pend[kPending] {};
     int nPend = 0;
     long long t = 0;
-    double pulseMs = 1.0, i2 = 0;
+    double pulseMs = 1.33, i2 = 0;            // the CPU pulse (see Tuning::pulseMs)
     // Sleep: after kQuietMs with every output under kQuietVolts and no pulse pending the block stops solving and
     // outputs 0; the next pulse wakes it at its DC operating point (where it had settled anyway).
     static constexpr double kQuietVolts = 1e-7, kQuietMs = 50;
@@ -91,7 +92,8 @@ private:
 // The clap's CPU pulse train (the firmware isn't available; CPI times from the recording). CPII: the drawing's
 // "CP TRIG" sketch shows one narrow pulse well after the third CPI pulse, about 33 ms at the CPI pulses' scale
 // (round 2: the clap's tail 72 -> 106 ms, recording 116).
-struct ClapTiming { double cpiMs[3] = { 0.0, 10.9, 22.0 }; double cpiiMs = 33.0; };
+// The clap's own routine keeps 1 ms pulses (accepted by ear; the 1.33 ms of the other lines lengthened its tail).
+struct ClapTiming { double cpiMs[3] = { 0.0, 10.9, 22.0 }; double cpiiMs = 33.0; double pulseMs = 1.0; };
 
 // Starts a clap on a block with CPI / CPII lines: a new clap cancels the old one's pending pulses.
 void fireClap(VoiceBlock& v, const ClapTiming& t);
