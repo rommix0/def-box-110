@@ -1,5 +1,5 @@
 // voicesim: renders one voice through the simulated engine, for tools/tune.py.
-//   voicesim <voice> <seconds> <out.wav> [block.PART=value ...] [pulse_ms=x] [cpi2_ms=x] [cpi3_ms=x] [cpii_ms=x]
+//   voicesim <voice> <seconds> <out.wav> [block.PART=value ...] [pulse_ms=x] [cpi2_ms=x] [cpi3_ms=x] [cpii_ms=x] [sim_hz=x]
 // voice: bd sd ch oh cy cp choh (choh = CH and OH on the same step). block: sources bd sdcp metals (sd and cp
 // also name sdcp). Values take SPICE suffixes (f p n u k meg). 44.1 kHz, volume 1, balance centre, accent 0;
 // writes that voice's separate output, resampler delay removed, as a 32-bit float WAV. Exit 1 on bad input.
@@ -68,6 +68,7 @@ int main(int argc, char** argv)
         if (eq == std::string::npos || !parseValue(a.substr(eq + 1), val)) return fail("bad argument " + a);
         const std::string key = a.substr(0, eq);
         if (key == "pulse_ms") { t.pulseMs = val; continue; }
+        if (key == "sim_hz") { t.simRate = val; continue; }
         if (key == "cpi2_ms") { t.clap.cpiMs[1] = val; continue; }
         if (key == "cpi3_ms") { t.clap.cpiMs[2] = val; continue; }
         if (key == "cpii_ms") { t.clap.cpiiMs = val; continue; }

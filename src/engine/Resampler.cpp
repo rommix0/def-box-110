@@ -19,13 +19,15 @@ double besselI0(double x)
 }
 }
 
-void Resampler::prepare(double sr)
+void Resampler::prepare(double sr, double inSr)
 {
     hostSr = sr;
     outN = std::max(1LL, (long long)std::llround(sr));
+    inN = std::max(1LL, (long long)std::llround(inSr));
+    taps = std::clamp((int)std::lround(480.0 * inSr / 192000.0), 2, kRing);
     // Cutoff halfway between 20 kHz and 22.05 kHz; Kaiser beta for 80 dB.
-    const double fc = 21025.0 / kSimRate, beta = 0.1102 * (80.0 - 8.7), half = kTaps / 2.0;
-    table.assign((size_t)kTaps * kPhases + 1, 0.0f);
+    const double fc = 21025.0 / (double)inN, beta = 0.1102 * (80.0 - 8.7), half = taps / 2.0;
+    table.assign((size_t)taps * kPhases + 1, 0.0f);
     for (size_t j = 0; j < table.size(); ++j) {
         const double t = (double)j / kPhases - half;          // input samples from the kernel's centre
         const double sinc = t == 0 ? 1.0 : std::sin(2 * kPi * fc * t) / (2 * kPi * fc * t);
@@ -43,11 +45,11 @@ void Resampler::reset()
     k = pushed = 0;
 }
 
-// Output k sits at input time t_k = k * kSimRate / host, and is the filtered input at t_k - kTaps / 2:
-// it uses inputs floor(t_k) - kTaps + 1 ... floor(t_k).
+// Output k sits at input time t_k = k * in / host, and is the filtered input at t_k - taps / 2:
+// it uses inputs floor(t_k) - taps + 1 ... floor(t_k).
 int Resampler::need() const
 {
-    const long long last = k * (long long)kSimRate / outN;
+    const long long last = k * inN / outN;
     return (int)std::max(0LL, last + 1 - pushed);
 }
 
@@ -55,13 +57,13 @@ void Resampler::push(float x) { ring[(size_t)(pushed++ & (kRing - 1))] = x; }
 
 float Resampler::pop()
 {
-    const long long num = k * (long long)kSimRate;
+    const long long num = k * inN;
     const long long base = num / outN;
     const double frac = (double)(num % outN) / (double)outN;
     ++k;
     // Tap for input base - j sits at kernel position (j + frac) from the causal end.
     double acc = 0;
-    for (int j = 0; j < kTaps; ++j) {
+    for (int j = 0; j < taps; ++j) {
         const long long i = base - j;
         if (i < 0) break;
         const double pos = (j + frac) * kPhases;
@@ -73,7 +75,7 @@ float Resampler::pop()
     return (float)acc;
 }
 
-double Resampler::latencySeconds() const { return (kTaps / 2.0) / kSimRate; }
+double Resampler::latencySeconds() const { return (taps / 2.0) / (double)inN; }
 int Resampler::latencyHost() const { return (int)std::lround(latencySeconds() * hostSr); }
 
 } // namespace defbox

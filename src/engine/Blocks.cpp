@@ -5,10 +5,11 @@
 
 namespace defbox {
 
-bool SourcesBlock::prepare(const std::vector<PartOverride>& ov, std::string* err)
+bool SourcesBlock::prepare(const std::vector<PartOverride>& ov, std::string* err, double simRate)
 {
+    sr = simRate;
     std::string e;
-    if (!c.load(circuitText("sources"), kSimRate, ov, &e)) { if (err) *err = "sources: " + e; return false; }
+    if (!c.load(circuitText("sources"), sr, ov, &e)) { if (err) *err = "sources: " + e; return false; }
     nHat = c.node("hat");
     nCym = c.node("cym");
     noiseSrc = c.source("N");
@@ -30,7 +31,7 @@ void SourcesBlock::reset()
 
 void SourcesBlock::step()
 {
-    constexpr double inc = kClockHz / kSimRate;
+    const double inc = kClockHz / sr;
     lastEdge = {};
     phase += inc;
     if (phase >= 1.0) {
@@ -43,12 +44,13 @@ void SourcesBlock::step()
     c.step();
 }
 
-bool VoiceBlock::prepare(std::string_view circuit, const std::vector<PartOverride>& ov, std::string* err)
+bool VoiceBlock::prepare(std::string_view circuit, const std::vector<PartOverride>& ov, std::string* err, double simRate)
 {
+    sr = simRate;
     const std::string_view text = circuitText(circuit);
     std::string e;
     if (text.empty()) { if (err) *err = std::string(circuit) + ": no such circuit"; return false; }
-    if (!c.load(text, kSimRate, ov, &e)) { if (err) *err = std::string(circuit) + ": " + e; return false; }
+    if (!c.load(text, sr, ov, &e)) { if (err) *err = std::string(circuit) + ": " + e; return false; }
     nOut = c.node("out");
     if (nOut < 0) { if (err) *err = std::string(circuit) + ": needs an \"out\" node"; return false; }
     sHat = c.source("VHAT");
@@ -95,9 +97,9 @@ void VoiceBlock::fire(int ln, double delayMs, double widthMs)
     if (ln < 0) return;
     if (asleep) wake();
     if (nPend == kPending) { std::copy(pend + 1, pend + kPending, pend); --nPend; }
-    const long long start = t + std::llround(delayMs * 0.001 * kSimRate);
+    const long long start = t + std::llround(delayMs * 0.001 * sr);
     const double w = widthMs > 0 ? std::clamp(widthMs, 0.5, 10.0) : pulseMs;
-    pend[nPend++] = { ln, start, start + std::max(1LL, std::llround(w * 0.001 * kSimRate)) };
+    pend[nPend++] = { ln, start, start + std::max(1LL, std::llround(w * 0.001 * sr)) };
 }
 
 void VoiceBlock::cancel(int ln)
@@ -141,7 +143,7 @@ double VoiceBlock::step(const SourcesBlock& src)
     const double i1 = c.v(nOut);
     if (!reference) {
         quiet = (nPend == 0 && std::fabs(i1) < kQuietVolts && std::fabs(i2) < kQuietVolts) ? quiet + 1 : 0;
-        if (quiet > (long long)(kQuietMs * 0.001 * kSimRate)) asleep = true;
+        if (quiet > (long long)(kQuietMs * 0.001 * sr)) asleep = true;
     }
     return i1;
 }

@@ -29,9 +29,10 @@ struct NoiseEdge { bool fired = false; double volts = 0, frac = 0; };
 class SourcesBlock {
 public:
     static constexpr double kClockHz = 80000.0, kRail = 6.0;
-    bool prepare(const std::vector<PartOverride>& ov = {}, std::string* err = nullptr);
+    bool prepare(const std::vector<PartOverride>& ov = {}, std::string* err = nullptr, double simRate = kSimRate);
     void reset();
-    void step();                                   // one kSimRate sample: clocks the register, steps the circuit
+    void step();                                   // one simulation sample: clocks the register, steps the circuit
+    double rate() const { return sr; }
     double hat() const { return c.v(nHat); }       // IC5a output, volts
     double cym() const { return c.v(nCym); }       // IC5b output, volts
     NoiseEdge edge() const { return lastEdge; }
@@ -43,6 +44,7 @@ public:
 
 private:
     Circuit c;
+    double sr = kSimRate;
     NoiseRegister reg;
     int nHat = -1, nCym = -1, noiseSrc = -1;
     double phase = 0, level = 0;
@@ -56,14 +58,15 @@ private:
 // what its mix node presents with the other voices silent, so voices on one node add up (superposition).
 class VoiceBlock {
 public:
-    bool prepare(std::string_view circuit, const std::vector<PartOverride>& ov = {}, std::string* err = nullptr);
+    bool prepare(std::string_view circuit, const std::vector<PartOverride>& ov = {}, std::string* err = nullptr,
+                 double simRate = kSimRate);
     void reset();                            // lines idle, no pending pulses, DC operating point
     int line(std::string_view name) const;   // TRIG element index, -1 if absent
     // Schedules that line's pulse (widthMs <= 0: the block's pulse width); up to 8 pending, the oldest dropped first.
     void fire(int line, double delayMs = 0, double widthMs = 0);
     void cancel(int line);                   // drops that line's pending pulses (it goes idle)
     void setPulseMs(double ms);              // default 1.33, clamped to 0.5-10
-    double step(const SourcesBlock& src);    // one kSimRate sample; returns v(out), volts
+    double step(const SourcesBlock& src);    // one simulation sample (the same rate as src); returns v(out), volts
     double out2() const { return i2; }       // v(out2) this sample (0 without one)
     const Circuit& circuit() const { return c; }
     void setReference(bool r) { c.setReference(r); reference = r; }
@@ -74,6 +77,7 @@ private:
     struct Pending { int line; long long start, end; };
     static constexpr int kPending = 8;
     Circuit c;
+    double sr = kSimRate;
     int nOut = -1, nOut2 = -1, sHat = -1, sCym = -1, sNoise = -1;
     std::vector<double> idle;                // each source's value after load (a TRIG line's idle level)
     std::vector<char> active, want;       // line driven low now / this sample

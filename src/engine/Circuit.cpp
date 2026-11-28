@@ -10,9 +10,9 @@ namespace defbox {
 namespace {
 constexpr double kVt = 0.02585;   // thermal voltage at about 27 C
 constexpr double kGmin = 1e-12;   // conductance from every node and across every junction (keeps DC solvable)
-constexpr int kMaxIter = 20;      // Newton iterations per sample
+constexpr int kMaxIter = 60;      // Newton iterations per solve (the snare's noise-switched Q12 needs up to ~40)
 constexpr double kTol = 1e-6;     // volts
-constexpr double kITol = 1e-10;   // amps: a junction current this close to its linearisation needs no second solve
+constexpr double kITol = 1e-9;    // amps: a junction current this close to its linearisation needs no second solve
 
 std::string lower(std::string s)
 {
@@ -250,6 +250,8 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
     x.assign(m, 0.0);
     xn.assign(m, 0.0);
     xSave.assign(m, 0.0);
+    xPrev.assign(m, 0.0);
+    jStart.assign(dio.size() + 2 * bjt.size(), 0.0);
     jSave.assign(dio.size() + 2 * bjt.size(), 0.0);
     flipped.assign(inv.size(), 0);
     piv.assign(m, 0);
@@ -431,18 +433,22 @@ void Circuit::buildSparse()
     lBegin[m] = (int)lEnt.size();
     for (int i = 0; i < m; ++i) for (int j = 0; j < m; ++j) if (f[(size_t)i * m + j]) { resetOff.push_back(off(i, j)); resetVal.push_back(g0[off(i, j)]); }
     ys.assign(m, 0.0);
+    pinv.assign(m, 0.0);
     sparseOk = true;
 }
 
 bool Circuit::sparseSolve()
 {
-    double scale = 0;
-    for (int k = 0; k < m; ++k) scale = std::max(scale, std::fabs(a[pivOff[k]]));
     for (int k = 0; k < m; ++k) {
         const double p = a[pivOff[k]];
-        if (std::fabs(p) < 1e-13 * scale) return false;
-        const double inv = 1.0 / p;
         const int u0 = uBegin[k], nu = uBegin[k + 1] - u0;
+        // The fixed order needs no row exchange while each pivot is not tiny beside the rest of its row (scale
+        // differs by row: a vanishing step's capacitors sit next to megohm resistors).
+        double big = 0;
+        for (int t = 0; t < nu; ++t) big = std::max(big, std::fabs(a[uOff[u0 + t]]));
+        if (!(std::fabs(p) >= 1e-12 * big) || p == 0) return false;
+        const double inv = 1.0 / p;
+        pinv[k] = inv;
         for (int e = lBegin[k]; e < lBegin[k + 1]; ++e) {
             const auto& L = lEnt[e];
             const double fct = a[L.off] * inv;
@@ -460,7 +466,7 @@ bool Circuit::sparseSolve()
     for (int k = m - 1; k >= 0; --k) {
         double sum = ys[k];
         for (int t = uBegin[k]; t < uBegin[k + 1]; ++t) sum -= a[uOff[t]] * ys[uCol[t]];
-        ys[k] = sum / a[pivOff[k]];
+        ys[k] = sum * pinv[k];
     }
     for (int k = 0; k < m; ++k) xn[col[k]] = ys[k];
     return true;
@@ -555,6 +561,19 @@ void Circuit::setH(double hh, bool backward)
     for (auto& c : cap) c.geq = (be ? 1 : 2) * c.c / hh;
 }
 
+// Solves a step of length hh; if Newton doesn't converge, redoes it as two halves, down to depth more
+// halvings (the sources keep their end-of-sample values). False if a step at the last depth still failed.
+bool Circuit::subStep(double hh, int depth)
+{
+    setH(hh, false);
+    saveState();
+    const bool ok = solve(false, kMaxIter);
+    if (ok || depth == 0) { capUpdate(); return ok; }
+    restoreState();
+    const bool first = subStep(hh / 2, depth - 1);
+    return subStep(hh / 2, depth - 1) && first;
+}
+
 void Circuit::capUpdate()
 {
     for (auto& c : cap) {
@@ -578,8 +597,36 @@ void Circuit::restoreState()
     for (size_t i = 0; i < bjt.size(); ++i) { bjt[i].vbe = jSave[dio.size() + 2 * i]; bjt[i].vbc = jSave[dio.size() + 2 * i + 1]; }
 }
 
+// Newton's first guess for this sample: each unknown extrapolated from the last two samples (the junctions
+// linearised there), so a smooth signal's first solve is already within tolerance. Not across a jump (a gate edge
+// or a trigger line), and never in reference mode. Only the starting point moves; the converged answer doesn't.
+bool Circuit::predict()
+{
+    const bool use = havePrev && !reference;
+    havePrev = true;
+    for (size_t i = 0; i < dio.size(); ++i) jStart[i] = dio[i].vd;
+    for (size_t i = 0; i < bjt.size(); ++i) { jStart[dio.size() + 2 * i] = bjt[i].vbe; jStart[dio.size() + 2 * i + 1] = bjt[i].vbc; }
+    if (!use) { xPrev = x; return false; }
+    for (int i = 0; i < m; ++i) { const double xi = x[i]; x[i] = 2 * xi - xPrev[i]; xPrev[i] = xi; }
+    for (auto& d : dio) d.vd = pnjlim(v(d.a) - v(d.k), d.vd, d.n * kVt, d.vc);
+    for (auto& q : bjt) {
+        q.vbe = pnjlim(q.s * (v(q.b) - v(q.e)), q.vbe, kVt, q.vc);
+        q.vbc = pnjlim(q.s * (v(q.b) - v(q.c)), q.vbc, kVt, q.vc);
+    }
+    return true;
+}
+
+// Back to the sample's start, before predict(): the last solution, its junctions as they were.
+void Circuit::restart()
+{
+    x = xPrev;
+    for (size_t i = 0; i < dio.size(); ++i) dio[i].vd = jStart[i];
+    for (size_t i = 0; i < bjt.size(); ++i) { bjt[i].vbe = jStart[dio.size() + 2 * i]; bjt[i].vbc = jStart[dio.size() + 2 * i + 1]; }
+}
+
 void Circuit::reset()
 {
+    havePrev = false;
     for (auto& s : src) if (s.blep) { s.v = s.level; s.corr = 0; }   // a NOISE source starts at its set level
     for (auto& g : inv) { g.high = true; src[g.src].v = src[g.src].level = g.vdd; }
     // Op-amps start mid-rail: from 0 V their limiter would start saturated, with no slope for Newton to follow.
@@ -614,9 +661,20 @@ void Circuit::reset()
 // rule restarts from the capacitor currents just after the jump.
 void Circuit::step()
 {
+    const bool predicted = predict();
     if (inv.empty()) {
-        if (!solve(false, kMaxIter)) ++nCap;
-        capUpdate();
+        // Newton from the prediction; if that fails, from the sample's start (where the reference starts); if
+        // that fails too, the sample as two halves.
+        setH(h, false);
+        bool ok = solve(false, kMaxIter);
+        if (!ok && predicted) { restart(); ok = solve(false, kMaxIter); }
+        if (ok) capUpdate();
+        else {
+            restart();
+            const bool first = subStep(h / 2, 2);
+            if (!(subStep(h / 2, 2) && first)) ++nCap;
+            setH(h, false);
+        }
     } else {
         double left = 1.0;                       // part of the sample still to solve
         for (int event = 0; event <= (int)inv.size() + 1; ++event) {
@@ -652,6 +710,7 @@ void Circuit::step()
             for (auto& c : cap) c.i = c.geq * (v(c.a) - v(c.b) - c.v);
             restoreState();
             left *= f;
+            havePrev = false;
         }
         setH(h, false);
         for (auto& g : inv) g.vinPrev = v(g.in);
@@ -666,7 +725,7 @@ void Circuit::setSource(int idx, double volts, double frac)
 {
     if (idx < 0 || idx >= (int)src.size()) return;
     auto& s = src[idx];
-    if (!s.blep) { s.v = volts; return; }
+    if (!s.blep) { if (std::fabs(volts - s.v) > 1.0) havePrev = false; s.v = volts; return; }
     const double d = volts - s.level;
     if (d == 0) return;
     s.v += d * frac * frac / 2;

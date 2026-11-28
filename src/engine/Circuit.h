@@ -6,7 +6,7 @@
 
 namespace defbox {
 
-// Every circuit runs at this fixed rate; the engine resamples to the host rate.
+// The default simulation rate (Tuning::simRate); the engine resamples to the host rate.
 constexpr double kSimRate = 192000.0;
 
 // Replaces one part's value at load: R ohms, C farads, Q betaF, D saturation current, INV threshold volts.
@@ -80,9 +80,14 @@ private:
     void setH(double hh, bool backward);
     bool be = false;                           // capacitors use backward Euler (the sub-step after an edge)
     void capUpdate();
+    bool subStep(double hh, int depth);
     void saveState();
     void restoreState();
     std::vector<double> xSave, jSave;
+    bool predict();                            // true if it moved the starting point
+    void restart();
+    std::vector<double> xPrev, jStart;         // the last solution before predict(), then this sample's start
+    bool havePrev = false;
     std::vector<char> flipped;                 // gates already switched in the current edge
     double ampA0 = 1e5, ampGbw = 3e6, ampLo = 0.7, ampHi = 5.3;
     double vcritQ = 0, vcritD = 0;
@@ -97,7 +102,7 @@ private:
     std::vector<int> rowOf, col, pivOff, uBegin, uCol, uOff, lBegin, lUpd;
     std::vector<LEnt> lEnt;
     std::vector<int> resetOff;
-    std::vector<double> resetVal, ys;
+    std::vector<double> resetVal, ys, pinv;   // pinv: each pivot's reciprocal
     bool dcOk = false;
     long long nIter = 0, nCap = 0;
 };

@@ -5,10 +5,11 @@ namespace defbox {
 
 bool Engine::prepare(double sr, const Tuning& t, std::string* err)
 {
-    if (!src.prepare(t.parts[Tuning::Sources], err)) return false;
-    if (!bd.prepare("bd", t.parts[Tuning::Bd], err)) return false;
-    if (!sdcp.prepare("sdcp", t.parts[Tuning::SdCp], err)) return false;
-    if (!metals.prepare("metals", t.parts[Tuning::Metals], err)) return false;
+    const double simSr = std::clamp(t.simRate, 48000.0, 192000.0);
+    if (!src.prepare(t.parts[Tuning::Sources], err, simSr)) return false;
+    if (!bd.prepare("bd", t.parts[Tuning::Bd], err, simSr)) return false;
+    if (!sdcp.prepare("sdcp", t.parts[Tuning::SdCp], err, simSr)) return false;
+    if (!metals.prepare("metals", t.parts[Tuning::Metals], err, simSr)) return false;
     for (VoiceBlock* v : { &bd, &sdcp, &metals }) { v->setPulseMs(t.pulseMs); v->setReference(t.reference); }
     src.setReference(t.reference);
     lBD = bd.line("BD");
@@ -17,7 +18,7 @@ bool Engine::prepare(double sr, const Tuning& t, std::string* err)
     lOH = metals.line("OH");
     lCY = metals.line("CY");
     clap = t.clap;
-    for (auto& r : rs) r.prepare(sr);
+    for (auto& r : rs) r.prepare(sr, simSr);
     out.prepare(sr);
     queued = accents = 0;
     return true;
