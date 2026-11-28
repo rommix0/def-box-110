@@ -615,6 +615,187 @@ TEST(test_cp_retrigger_mid_burst)
 TEST(test_cp_rates) { checkRates<Clap>("cp", 0.5); }
 TEST(test_cp_retrigger) { checkRetrigger<Clap>("cp"); }
 
+// ---------------------------------------------------------------- Output stage and engine
+#include "Engine.h"
+#include <atomic>
+#include <cstdlib>
+#include <new>
+
+namespace {
+std::atomic<long long> g_news { 0 };
+}
+void* operator new(std::size_t n)
+{
+    ++g_news;
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+namespace {
+struct TimedHit { int at; uint8_t mask; };
+struct Run { std::vector<float> main; std::vector<float> own[4]; };
+
+Run renderEngine(Engine& e, int n, const std::vector<TimedHit>& hits, int block = 512, bool withOwn = true)
+{
+    Run r;
+    r.main.assign(n, 0.0f);
+    for (auto& o : r.own) o.assign(n, 0.0f);
+    for (int pos = 0; pos < n;) {
+        const int len = std::min(block, n - pos);
+        for (auto& h : hits) if (h.at >= pos && h.at < pos + len) e.trigger(h.mask, h.at - pos);
+        float* own[4];
+        for (int i = 0; i < 4; ++i) own[i] = withOwn ? r.own[i].data() + pos : nullptr;
+        e.process(r.main.data() + pos, own, len);
+        pos += len;
+    }
+    return r;
+}
+
+Engine makeEngine(float balance, float accent, float volume, double sr = 44100)
+{
+    Engine e;
+    e.prepare(sr);
+    e.setControls(balance, accent, volume);
+    return e;
+}
+
+float peakOf(uint8_t mask, float balance, float accent, float volume, double seconds = 0.5)
+{
+    auto e = makeEngine(balance, accent, volume);
+    return peakAbs(renderEngine(e, (int)(seconds * 44100), { { 0, mask } }).main);
+}
+}
+
+// Balance crossfades drums (BD, SD) against metals (CH, OH, CY); the clap skips it.
+TEST(test_balance)
+{
+    CHECK(peakOf(HCH, 0.0f, 0.5f, 0.5f) < 1e-4f, "balance fully to drums silences a closed hat");
+    CHECK(peakOf(HBD, 1.0f, 0.5f, 0.5f) < 1e-4f, "balance fully to metals silences a kick");
+    CHECK_NEAR(peakOf(HBD, 0.0f, 0.5f, 0.5f), 2.0 * peakOf(HBD, 0.5f, 0.5f, 0.5f), 1e-4, "kick doubles at the drums end");
+    CHECK_NEAR(peakOf(HCH, 1.0f, 0.5f, 0.5f), 2.0 * peakOf(HCH, 0.5f, 0.5f, 0.5f), 1e-4, "closed hat doubles at the metals end");
+    const float c = peakOf(HCP, 0.5f, 0.5f, 0.5f);
+    CHECK_NEAR(peakOf(HCP, 0.0f, 0.5f, 0.5f), c, 1e-6, "clap unaffected by balance (0)");
+    CHECK_NEAR(peakOf(HCP, 1.0f, 0.5f, 0.5f), c, 1e-6, "clap unaffected by balance (1)");
+}
+
+TEST(test_accent)
+{
+    for (uint8_t m : { (uint8_t)HCH, (uint8_t)HCP }) {
+        auto e = makeEngine(0.5f, 1.0f, 0.5f);
+        const auto plain = renderEngine(e, 22050, { { 0, m } }).main;
+        int at = 0;
+        for (size_t i = 0; i < plain.size(); ++i) if (std::fabs(plain[i]) > std::fabs(plain[at])) at = (int)i;
+        const double expected = 1.0 + 2.0 * std::exp(-(at / 44.1) / 47.0);
+        const float acc = peakOf((uint8_t)(m | HAC), 0.5f, 1.0f, 0.5f);
+        const double ratio = acc / peakAbs(plain);
+        std::printf("     accent on %s: %.2fx (expected %.2fx, peak at %.1f ms)\n", m == HCH ? "ch" : "cp", ratio, expected, at / 44.1);
+        CHECK(std::fabs(ratio - expected) <= 0.05 * expected, "accent at max follows its decaying envelope");
+    }
+    CHECK_NEAR(peakOf(HCH | HAC, 0.5f, 0.0f, 0.5f), peakOf(HCH, 0.5f, 0.0f, 0.5f), 1e-6, "accent knob 0: no accent");
+    CHECK_NEAR(peakOf(HCH, 0.5f, 0.0f, 0.5f), peakOf(HCH, 0.5f, 1.0f, 0.5f), 1e-6, "the knob leaves unaccented hits alone");
+    auto a = makeEngine(0.5f, 1.0f, 0.5f), b = makeEngine(0.5f, 1.0f, 0.5f);
+    const auto oh = renderEngine(a, 22050, { { 0, HOH } }).main, ohAc = renderEngine(b, 22050, { { 0, HOH | HAC } }).main;
+    CHECK_NEAR(rmsAt(ohAc, 44100, 300) / rmsAt(oh, 44100, 300), 1.0, 0.01, "an accented open hat settles back by 300 ms");
+}
+
+TEST(test_volume_zero_silent) { CHECK(peakOf(0x7F, 0.5f, 1.0f, 0.0f) == 0.0f, "volume 0 is silence"); }
+
+TEST(test_own_outputs)
+{
+    auto e = makeEngine(0.5f, 0.5f, 0.5f);
+    const auto r = renderEngine(e, 22050, { { 0, HBD } });
+    float diff = 0;
+    for (size_t i = 0; i < r.main.size(); ++i) diff = std::max(diff, std::fabs(r.main[i] - r.own[OBD][i]));
+    CHECK(peakAbs(r.own[OBD]) > 0.05f && diff < 1e-6f, "kick on its own output equals the kick in main at balance centre");
+    auto f = makeEngine(0.5f, 0.5f, 0.5f);
+    const auto s = renderEngine(f, 22050, { { 0, HOH } });
+    CHECK(peakAbs(s.own[OMetals]) > 0.05f, "open hat on the metals output");
+    CHECK(peakAbs(s.own[OBD]) == 0.0f && peakAbs(s.own[OSD]) == 0.0f && peakAbs(s.own[OCP]) == 0.0f, "and nowhere else");
+    auto g = makeEngine(0.5f, 0.5f, 0.5f);
+    const auto t = renderEngine(g, 22050, { { 0, 0x7F } }, 512, false);
+    CHECK(peakAbs(t.main) > 0.05f, "null separate outputs are fine");
+}
+
+TEST(test_block_size_invariance)
+{
+    const std::vector<TimedHit> hits = { { 100, HBD | HAC }, { 5000, HCH }, { 11025, HSD | HOH }, { 30000, HCY | HCP } };
+    std::vector<std::vector<float>> runs;
+    for (int block : { 1, 64, 1023 }) {
+        auto e = makeEngine(0.3f, 0.7f, 0.8f);
+        runs.push_back(renderEngine(e, 44100, hits, block).main);
+    }
+    for (size_t r = 1; r < runs.size(); ++r) {
+        float d = 0;
+        for (size_t i = 0; i < runs[0].size(); ++i) d = std::max(d, std::fabs(runs[0][i] - runs[r][i]));
+        CHECK(d < 1e-7f, "block size changes output by " + std::to_string(d));
+    }
+}
+
+TEST(test_no_alloc_in_process)
+{
+    auto e = makeEngine(0.5f, 0.5f, 0.8f);
+    std::vector<float> main(512), o[4];
+    for (auto& v : o) v.assign(512, 0.0f);
+    float* own[4] = { o[0].data(), o[1].data(), o[2].data(), o[3].data() };
+    const long long before = g_news.load();
+    for (int b = 0; b < 86; ++b) {
+        if (b % 9 == 0) e.trigger(0x7F, 17);
+        e.process(main.data(), own, 512);
+    }
+    CHECK(g_news.load() == before, "no allocation in process (" + std::to_string(g_news.load() - before) + ")");
+}
+
+// Review focus 3: everything at once never leaves [-1, 1].
+TEST(test_all_at_once_never_clips)
+{
+    for (float bal : { 0.0f, 0.5f, 1.0f }) {
+        auto e = makeEngine(bal, 1.0f, 1.0f);
+        std::vector<TimedHit> hits;
+        for (int i = 0; i < 40; ++i) hits.push_back({ (int)(i * 0.05 * 44100), 0x7F });
+        const auto x = renderEngine(e, 88200, hits).main;
+        bool ok = true;
+        for (float s : x) ok = ok && std::isfinite(s) && std::fabs(s) <= 1.0f;
+        CHECK(ok, "main stays finite and in [-1, 1] at balance " + std::to_string(bal));
+    }
+}
+
+// Review focus 4: a sample-rate change while voices ring.
+TEST(test_reprepare_while_ringing)
+{
+    auto e = makeEngine(0.5f, 0.5f, 0.8f);
+    renderEngine(e, 4410, { { 0, HOH | HCY } });
+    e.prepare(96000);
+    e.setControls(0.5f, 0.5f, 0.8f);
+    const auto after = renderEngine(e, 1024, { { 512, HCH } }).main;
+    const std::vector<float> first(after.begin(), after.begin() + 512);
+    bool finite = true;
+    for (float s : after) finite = finite && std::isfinite(s);
+    CHECK(finite && peakAbs(first) < 1e-4f, "silent and finite after re-prepare");
+    auto fresh = makeEngine(0.5f, 0.5f, 0.8f, 96000);
+    const auto ref = renderEngine(fresh, 1024, { { 512, HCH } }).main;
+    float d = 0;
+    for (size_t i = 0; i < ref.size(); ++i) d = std::max(d, std::fabs(ref[i] - after[i]));
+    CHECK(d < 1e-6f, "a hit after re-prepare matches a fresh engine (" + std::to_string(d) + ")");
+}
+
+// Review focus 5: offsets out of range and too many triggers in one block.
+TEST(test_trigger_offsets_out_of_range)
+{
+    auto e = makeEngine(0.5f, 0.5f, 0.8f);
+    std::vector<float> main(256);
+    int accepted = 0;
+    for (int off : { -5, 256, 356 }) accepted += e.trigger(HCH, off) ? 1 : 0;
+    for (int i = 0; i < 100; ++i) accepted += e.trigger(HSD, i % 256) ? 1 : 0;
+    e.process(main.data(), nullptr, 256);
+    bool finite = true;
+    for (float s : main) finite = finite && std::isfinite(s);
+    CHECK(finite, "finite output");
+    CHECK(accepted <= 64, "at most 64 triggers per block (" + std::to_string(accepted) + ")");
+    CHECK(peakAbs(main) > 0.0f, "the accepted ones played");
+}
+
 // ---------------------------------------------------------------- Renders (compare.py, mirror_check.py)
 TEST(test_render_wavs)
 {
