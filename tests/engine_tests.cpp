@@ -143,6 +143,54 @@ TEST(test_biquad_bandpass_unity_at_centre)
     CHECK(steadyGain(c, 44100, 1000) < 0.1, "1 kHz well down");
 }
 
+// ---------------------------------------------------------------- Sources
+#include "Sources.h"
+
+// HD14006 18-bit register, feedback Q18 XOR Q13, seed 0x3FFFF. Reference bits and cycle length
+// computed independently in Python when the plan was written.
+TEST(test_noise_register_bits)
+{
+    NoiseRegister r;
+    uint64_t bits = 0;
+    for (int i = 0; i < 64; ++i) bits = (bits << 1) | (uint64_t)r.clock();
+    CHECK(bits == 0xffff8003e01ff8f8ull, "first 64 bits from seed 0x3FFFF");
+    NoiseRegister p;
+    const uint32_t s0 = p.state;
+    int n = 0;
+    do { p.clock(); ++n; } while (p.state != s0 && n < 300000);
+    CHECK(n == 32767, "cycle length " + std::to_string(n));
+}
+
+TEST(test_noise_same_bits_every_rate)
+{
+    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 }) {
+        NoiseSource src;
+        src.prepare(sr, 80000.0);
+        for (int i = 0; i < (int)sr; ++i) src.next();
+        CHECK(std::llabs(src.clocks() - 80000) <= 1, "80000 clocks in 1 s at " + std::to_string((int)sr));
+        NoiseRegister ref;
+        for (long long k = 0; k < src.clocks(); ++k) ref.clock();
+        CHECK(ref.state == src.state(), "same register state at " + std::to_string((int)sr));
+    }
+    // At 192 kHz each clock spans 2.4 samples, so the sample nearest the middle of each clock
+    // period is clear of the band-limited edges. With the one sample of latency, the n-th
+    // output (0-based) is the signal at time n / sr.
+    const double sr = 192000.0;
+    NoiseSource src;
+    src.prepare(sr, 80000.0);
+    std::vector<float> y((size_t)(0.1 * sr) + 4);
+    for (auto& s : y) s = src.next();
+    NoiseRegister ref;
+    int bad = 0, n = 0;
+    for (int k = 1; k < 7990; ++k) {
+        const int bit = ref.clock(); // level from clock k until clock k+1
+        const size_t j = (size_t)std::lround((k + 0.5) / 80000.0 * sr);
+        bad += (y[j] > 0) != (bit == 1);
+        ++n;
+    }
+    CHECK(bad == 0, std::to_string(bad) + " of " + std::to_string(n) + " clocks with the wrong sign at 192 kHz");
+}
+
 int main(int argc, char** argv)
 {
     // engine_tests.exe lives in build/<Config>/; renders go to build/renders.
