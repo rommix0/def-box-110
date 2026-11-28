@@ -2,6 +2,7 @@
 #include "Circuit.h"
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace defbox {
@@ -46,6 +47,34 @@ private:
     double phase = 0, level = 0;
     NoiseEdge lastEdge;
     long long nClocks = 0;
+};
+
+// One voice netlist (metals, bd, sd, cp): its TRIG lines, its inputs and its output node "out".
+// Inputs a netlist may declare, set every sample from the SourcesBlock: VHAT (IC5a output), VCYM (IC5b output),
+// NOISE N (the register's Q18). Its header line "* rmix=<ohms>" gives the Thevenin resistance at "out".
+class VoiceBlock {
+public:
+    bool prepare(std::string_view circuit, const std::vector<PartOverride>& ov = {}, std::string* err = nullptr);
+    void reset();                            // lines idle, no pending pulses, DC operating point
+    int line(std::string_view name) const;   // TRIG element index, -1 if absent
+    void fire(int line, double delayMs = 0); // schedules that line's pulse; up to 8 pending, the oldest dropped first
+    void cancel();                           // drops every pending pulse (lines go idle)
+    void setPulseMs(double ms);              // default 1.0, clamped to 0.5-10
+    double step(const SourcesBlock& src);    // one kSimRate sample; returns v("out")
+    const Circuit& circuit() const { return c; }
+    double rmix() const { return rMix; }
+
+private:
+    struct Pending { int line; long long start, end; };
+    static constexpr int kPending = 8;
+    Circuit c;
+    int nOut = -1, sHat = -1, sCym = -1, sNoise = -1;
+    std::vector<double> idle;                // each source's value after load (a TRIG line's idle level)
+    std::vector<char> active, want;       // line driven low now / this sample
+    Pending pend[kPending] {};
+    int nPend = 0;
+    long long t = 0;
+    double pulseMs = 1.0, rMix = 0;
 };
 
 } // namespace defbox

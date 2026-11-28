@@ -1,5 +1,8 @@
 #include "Blocks.h"
 #include "Circuits.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 namespace defbox {
 
@@ -39,6 +42,69 @@ void SourcesBlock::step()
         c.setSource(noiseSrc, level, lastEdge.frac);
     }
     c.step();
+}
+
+bool VoiceBlock::prepare(std::string_view circuit, const std::vector<PartOverride>& ov, std::string* err)
+{
+    const std::string_view text = circuitText(circuit);
+    std::string e;
+    if (text.empty()) { if (err) *err = std::string(circuit) + ": no such circuit"; return false; }
+    if (!c.load(text, kSimRate, ov, &e)) { if (err) *err = std::string(circuit) + ": " + e; return false; }
+    nOut = c.node("out");
+    if (nOut < 0) { if (err) *err = std::string(circuit) + ": needs an \"out\" node"; return false; }
+    sHat = c.source("VHAT");
+    sCym = c.source("VCYM");
+    sNoise = c.source("N");
+    rMix = 0;
+    if (const auto at = text.find("* rmix="); at != std::string_view::npos) rMix = std::atof(std::string(text.substr(at + 7, 16)).c_str());
+    if (rMix <= 0) { if (err) *err = std::string(circuit) + ": needs a \"* rmix=<ohms>\" header line"; return false; }
+    idle.resize(c.sourceCount());
+    for (int i = 0; i < c.sourceCount(); ++i) idle[i] = c.sourceValue(i);
+    active.assign(c.sourceCount(), 0);
+    want.assign(c.sourceCount(), 0);
+    reset();
+    return true;
+}
+
+void VoiceBlock::reset()
+{
+    for (int i = 0; i < c.sourceCount(); ++i) { active[i] = 0; c.setSource(i, idle[i]); }
+    if (sNoise >= 0) c.setSource(sNoise, SourcesBlock::kRail);   // the register's seed has Q18 high
+    nPend = 0;
+    t = 0;
+    c.reset();
+}
+
+int VoiceBlock::line(std::string_view name) const { return c.source(name); }
+
+void VoiceBlock::fire(int ln, double delayMs)
+{
+    if (ln < 0) return;
+    if (nPend == kPending) { std::copy(pend + 1, pend + kPending, pend); --nPend; }
+    const long long start = t + std::llround(delayMs * 0.001 * kSimRate);
+    pend[nPend++] = { ln, start, start + std::max(1LL, std::llround(pulseMs * 0.001 * kSimRate)) };
+}
+
+void VoiceBlock::cancel() { nPend = 0; }
+
+void VoiceBlock::setPulseMs(double ms) { pulseMs = std::clamp(ms, 0.5, 10.0); }
+
+double VoiceBlock::step(const SourcesBlock& src)
+{
+    // Lines: low while any pending pulse covers this sample.
+    std::fill(want.begin(), want.end(), 0);
+    for (int i = 0; i < nPend; ++i) if (pend[i].start <= t && t < pend[i].end) want[pend[i].line] = 1;
+    for (size_t i = 0; i < want.size(); ++i)
+        if (want[i] != active[i]) { c.setSource((int)i, want[i] ? 0.0 : idle[i]); active[i] = want[i]; }
+    int keep = 0;
+    for (int i = 0; i < nPend; ++i) if (pend[i].end > t + 1) pend[keep++] = pend[i];
+    nPend = keep;
+    if (sHat >= 0) c.setSource(sHat, src.hat());
+    if (sCym >= 0) c.setSource(sCym, src.cym());
+    if (sNoise >= 0) { const NoiseEdge e = src.edge(); if (e.fired) c.setSource(sNoise, e.volts, e.frac); }
+    c.step();
+    ++t;
+    return c.v(nOut);
 }
 
 } // namespace defbox

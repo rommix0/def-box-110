@@ -1,0 +1,89 @@
+* Metals: closed hat, open hat and cymbal (Q1-Q9). Read from the voicing board.
+* rmix=3590   (R88 5.6k || R89 10k: the Thevenin resistance at "out")
+* Inputs (block boundaries):
+*   VHAT = IC5a output, VCYM = IC5b output (op-amp outputs; DC about 3 V, set every sample by the engine).
+*   TRIG CH / OH / CY = the CPU's active-low 1 ms lines (6 V idle).
+* Output: "out" = where R88 and R89 meet (the mix side of both is cut off; nothing loads it here).
+* The swing VCAs: each envelope reaches Q7's collector through a diode and a resistor, and Q7 (driven by the
+* hat signal on its base) pulls current through it. The chopped current shows up on the envelope nodes
+* themselves (5, 6 and m), which C25, C23 and C22 sum into the C24/R50 high-pass around follower Q8.
+VB1 b1 0 6
+VHAT hat_in 0 3
+VCYM cym_in 0 3
+TRIG CH ch 0 6
+TRIG OH oh 0 6
+TRIG CY cy 0 6
+
+* Open hat: Q2 charges C8 through R21; R20 discharges it slowly; follower Q3 drives R52 to node 5.
+R36 oh bq2 100k
+R37 bq2 b1 33k
+Q2 cq2 bq2 b1 PNP
+R21 cq2 eoh 220
+C8 eoh 0 1u
+R20 eoh 0 470k
+Q3 b1 eoh e3 NPN
+R52 e3 n5 33k
+D5 n5 k7
+C25 n5 j 470p
+
+* Closed hat: Q1 charges C7 through R17; it discharges through R53 / D4 into Q7 (node 6).
+R35 ch bq1 100k
+R22 bq1 b1 33k
+Q1 cq1 bq1 b1 PNP
+R17 cq1 ech 220
+C7 ech 0 0.47u
+R53 ech n6 33k
+D4 n6 k7
+C23 n6 j 470p
+
+* Choke: while C7 is charged, Q4 (R18) discharges C8 through R19.
+R18 ech bq4 220k
+Q4 cq4 bq4 0 NPN
+R19 eoh cq4 82k
+
+* Cymbal, short part: Q5 charges C17 (check point 7) through R38; R41 to node m, which also gets the long
+* envelope through R42 and reaches Q7's collector through an unnumbered diode.
+R39 cy bq5 100k
+R40 bq5 b1 33k
+Q5 n8 bq5 b1 PNP
+R38 n8 ecy 220
+C17 ecy 0 0.47u
+R41 ecy m 10k
+R42 m e6 100k     ; reading: "100K" is printed above node m, next to R41's 10K; the plan had R42 unreadable
+DCY m k7
+C22 m j 1n
+
+* Cymbal, long part: D2 charges C18 from Q5's collector (check point 8); follower Q6 drives R45 / C21 / R47 to
+* node 9, which reaches Q9's collector through D6.
+D2 n8 c18
+C18 c18 0 1u
+R44 c18 0 680k
+Q6 b1 c18 e6 NPN
+R45 e6 c21 33k
+C21 c21 0 1u
+R47 c21 n9 33k
+D6 n9 k9
+
+* VCA Q7 (hat signal on its base), VCA Q9 (cymbal signal).
+C19 hat_in b7 47n
+R43 b1 b7 1meg
+Q7 k7 b7 0 NPN
+C20 cym_in b9 47n
+R46 b1 b9 1meg
+Q9 k9 b9 0 NPN
+
+* High-pass around Q8: input caps C22 / C23 / C25 into j, C24 to the base, R50 from j to the emitter.
+C24 j b8 1n
+R51 b1 b8 100k
+R48 b8 0 100k
+Q8 b1 b8 e8 NPN
+R50 j e8 5.6k
+R49 e8 0 10k
+C43 e8 o8 2.2n
+R88 o8 out 5.6k
+
+* Long cymbal out: node 9 through C30, R74, C42 and R89.
+C30 n9 r74 470p
+R74 r74 0 68k
+C42 r74 o9 470p
+R89 o9 out 10k

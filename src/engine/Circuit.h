@@ -43,6 +43,8 @@ public:
     // the next step's time; V and TRIG sources change at once.
     void setSource(int idx, double volts, double frac = 0.0);
     double value(std::string_view part) const; // after overrides; NaN if absent
+    int sourceCount() const { return (int)src.size(); }
+    double sourceValue(int idx) const { return src[idx].v; }
     bool dcConverged() const { return dcOk; }
     long long iterations() const { return nIter; }
     long long capHits() const { return nCap; }
