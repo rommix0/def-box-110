@@ -35,4 +35,19 @@ private:
     long long nClocks = 0;
 };
 
+// A 4069 square-wave oscillator, 50% duty, +-1. Band-limited by building it from its odd
+// harmonics up to min(20 kHz, 0.45 x sample rate): no aliasing at any rate, and the same audible
+// content at every rate. Runs continuously; a hit samples it wherever it is.
+class SquareOsc {
+public:
+    void set(double sr, double periodMs, double phase0); // phase0 in cycles; kept on later calls
+    float next();
+    void reset() { phase = phaseStart; }
+
+private:
+    double inc = 0, phase = 0, phaseStart = 0;
+    int kMax = 1;
+    bool started = false;
+};
+
 } // namespace defbox

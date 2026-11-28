@@ -191,6 +191,64 @@ TEST(test_noise_same_bits_every_rate)
     CHECK(bad == 0, std::to_string(bad) + " of " + std::to_string(n) + " clocks with the wrong sign at 192 kHz");
 }
 
+namespace {
+std::vector<float> renderOsc(double sr, double periodMs, int n)
+{
+    SquareOsc o;
+    o.set(sr, periodMs, 0.0);
+    std::vector<float> y(n);
+    for (auto& s : y) s = o.next();
+    return y;
+}
+
+// Magnitude of the 4-term Blackman-Harris windowed DFT of x at hz (sidelobes under -92 dB).
+double dftMag(const std::vector<float>& x, double sr, double hz)
+{
+    const size_t n = x.size();
+    double re = 0, im = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const double u = 2 * kPi * i / (n - 1);
+        const double w = 0.35875 - 0.48829 * std::cos(u) + 0.14128 * std::cos(2 * u) - 0.01168 * std::cos(3 * u);
+        const double ph = 2 * kPi * hz * i / sr;
+        re += w * x[i] * std::cos(ph); im -= w * x[i] * std::sin(ph);
+    }
+    return std::sqrt(re * re + im * im);
+}
+}
+
+TEST(test_osc_periods)
+{
+    for (double ms : { 0.88, 1.26, 3.28, 2.25 }) {
+        const double f0 = 1000.0 / ms;
+        const double f = peakHz(renderOsc(44100, ms, 22050), 44100, 0.8 * f0, 1.2 * f0);
+        CHECK_NEAR(f, f0, 0.01 * f0, "fundamental within 1% for " + std::to_string(ms) + " ms");
+    }
+}
+
+// Every alias of an odd harmonic between Nyquist and 2x the sample rate stays 60 dB under the
+// fundamental. Probes within 15 Hz of a true harmonic are skipped.
+TEST(test_osc_alias_below_60db)
+{
+    const double sr = 44100;
+    for (double ms : { 0.88, 1.26, 3.28, 2.25 }) {
+        const double f0 = 1000.0 / ms;
+        const auto y = renderOsc(sr, ms, (int)sr);
+        const double m0 = dftMag(y, sr, f0);
+        double worst = -300, worstHz = 0;
+        for (int k = 1; k * f0 < 2 * sr; k += 2) {
+            if (k * f0 <= sr / 2) continue;
+            double fa = std::fmod(k * f0, sr);
+            if (fa > sr / 2) fa = sr - fa;
+            const double nearest = std::round(fa / f0) * f0;
+            if (std::fabs(fa - nearest) < 15.0) continue;
+            const double db = 20 * std::log10(dftMag(y, sr, fa) / m0 + 1e-30);
+            if (db > worst) { worst = db; worstHz = fa; }
+        }
+        std::printf("     osc %.2f ms: worst alias %.1f dB at %.0f Hz\n", ms, worst, worstHz);
+        CHECK(worst < -60.0, "aliases under -60 dB for " + std::to_string(ms) + " ms");
+    }
+}
+
 int main(int argc, char** argv)
 {
     // engine_tests.exe lives in build/<Config>/; renders go to build/renders.
