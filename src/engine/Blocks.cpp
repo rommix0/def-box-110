@@ -21,28 +21,17 @@ bool SourcesBlock::prepare(const std::vector<PartOverride>& ov, std::string* err
 void SourcesBlock::reset()
 {
     paused = false;
-    reg = {};
-    phase = 0;
-    nClocks = 0;
+    noise.reset();
     lastEdge = {};
-    level = (reg.state >> 17) ? kRail : 0.0;
-    c.setSource(noiseSrc, level);
+    c.setSource(noiseSrc, noise.level);
     c.reset();
 }
 
 void SourcesBlock::step()
 {
-    const double inc = kClockHz / sr;
-    lastEdge = {};
-    phase += inc;
-    if (phase >= 1.0) {
-        phase -= 1.0;
-        level = reg.clock() ? kRail : 0.0;
-        ++nClocks;
-        lastEdge = { true, level, phase / inc };   // the clock came phase / inc samples before this sample
-    }
+    lastEdge = noise.step(kClockHz / sr);
     if (paused) return;
-    c.setSource(noiseSrc, level, lastEdge.fired ? lastEdge.frac : 0.0); // no change: nothing; resumed: one edge
+    c.setSource(noiseSrc, noise.level, lastEdge.fired ? lastEdge.frac : 0.0); // no change: nothing; resumed: one edge
     c.step();
 }
 
@@ -122,11 +111,11 @@ void fireClap(VoiceBlock& v, const ClapTiming& t)
 
 void VoiceBlock::setPulseMs(double ms) { pulseMs = std::clamp(ms, 0.5, 10.0); }
 
-double VoiceBlock::step(const SourcesBlock& src)
+double VoiceBlock::step(const NoiseEdge& edge, double hat, double cym)
 {
-    lastHat = src.hat();
-    lastCym = src.cym();
-    if (const NoiseEdge e = src.edge(); e.fired) lastNoise = e.volts;
+    lastHat = hat;
+    lastCym = cym;
+    if (edge.fired) lastNoise = edge.volts;
     if (asleep) { ++t; i2 = 0; return 0.0; }
     // Lines: low while any pending pulse covers this sample.
     std::fill(want.begin(), want.end(), 0);
@@ -136,9 +125,9 @@ double VoiceBlock::step(const SourcesBlock& src)
     int keep = 0;
     for (int i = 0; i < nPend; ++i) if (pend[i].end > t + 1) pend[keep++] = pend[i];
     nPend = keep;
-    if (sHat >= 0) c.setSource(sHat, src.hat());
-    if (sCym >= 0) c.setSource(sCym, src.cym());
-    if (sNoise >= 0) { const NoiseEdge e = src.edge(); if (e.fired) c.setSource(sNoise, e.volts, e.frac); }
+    if (sHat >= 0) c.setSource(sHat, hat);
+    if (sCym >= 0) c.setSource(sCym, cym);
+    if (sNoise >= 0 && edge.fired) c.setSource(sNoise, edge.volts, edge.frac);
     c.step();
     ++t;
     i2 = nOut2 >= 0 ? c.v(nOut2) : 0.0;

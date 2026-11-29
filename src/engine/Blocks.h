@@ -25,10 +25,29 @@ struct NoiseRegister {
 // time it switched. Blocks with their own NOISE element copy it.
 struct NoiseEdge { bool fired = false; double volts = 0, frac = 0; };
 
+// The register and the 80 kHz clock that drives it, at the simulation rate. Digital and self-contained: two copies
+// started together give the same edges (the engine's snare path keeps its own).
+struct NoiseClock {
+    static constexpr double kClockHz = 80000.0, kRail = 6.0;
+    NoiseRegister reg;
+    double phase = 0, level = kRail;            // Q18 now, volts (the seed has Q18 high)
+    long long clocks = 0;
+    void reset() { reg = {}; phase = 0; clocks = 0; level = (reg.state >> 17) ? kRail : 0.0; }
+    NoiseEdge step(double inc)                  // one simulation sample; inc = kClockHz / simulation rate
+    {
+        phase += inc;
+        if (phase < 1.0) return {};
+        phase -= 1.0;
+        level = reg.clock() ? kRail : 0.0;
+        ++clocks;
+        return { true, level, phase / inc };     // the clock came phase / inc samples before this sample
+    }
+};
+
 // The cymbal source block (sources.cir) plus the noise register that drives its NOISE element.
 class SourcesBlock {
 public:
-    static constexpr double kClockHz = 80000.0, kRail = 6.0;
+    static constexpr double kClockHz = NoiseClock::kClockHz, kRail = NoiseClock::kRail;
     bool prepare(const std::vector<PartOverride>& ov = {}, std::string* err = nullptr, double simRate = kSimRate);
     void reset();
     void step();                                   // one simulation sample: clocks the register, steps the circuit
@@ -36,24 +55,22 @@ public:
     double hat() const { return c.v(nHat); }       // IC5a output, volts
     double cym() const { return c.v(nCym); }       // IC5b output, volts
     NoiseEdge edge() const { return lastEdge; }
-    double noiseLevel() const { return level; }    // Q18 now, volts
+    double noiseLevel() const { return noise.level; } // Q18 now, volts
     const Circuit& circuit() const { return c; }
     void setReference(bool r) { c.setReference(r); }
     void setGenerated(bool on) { c.setGenerated(on); } // tests
     // Paused: the register keeps clocking (edge() as ever) but the circuit isn't solved; hat() and cym() hold.
     // The engine pauses it while the metals block, its only listener, sleeps.
     void setPaused(bool p) { paused = p; }
-    uint32_t registerState() const { return reg.state; }
-    long long clocks() const { return nClocks; }
+    uint32_t registerState() const { return noise.reg.state; }
+    long long clocks() const { return noise.clocks; }
 
 private:
     Circuit c;
     double sr = kSimRate;
-    NoiseRegister reg;
+    NoiseClock noise;
     int nHat = -1, nCym = -1, noiseSrc = -1;
-    double phase = 0, level = 0;
     NoiseEdge lastEdge;
-    long long nClocks = 0;
     bool paused = false;
 };
 
@@ -71,7 +88,10 @@ public:
     void fire(int line, double delayMs = 0, double widthMs = 0);
     void cancel(int line);                   // drops that line's pending pulses (it goes idle)
     void setPulseMs(double ms);              // default 1.33, clamped to 0.5-10
-    double step(const SourcesBlock& src);    // one simulation sample (the same rate as src); returns v(out), volts
+    double step(const SourcesBlock& src) { return step(src.edge(), src.hat(), src.cym()); }
+    // One simulation sample from its inputs: the register's edge this sample and the IC5a / IC5b outputs (only for
+    // a netlist that declares VHAT / VCYM). Returns v(out), volts.
+    double step(const NoiseEdge& edge, double hat, double cym);
     double out2() const { return i2; }       // v(out2) this sample (0 without one)
     const Circuit& circuit() const { return c; }
     void setReference(bool r) { c.setReference(r); reference = r; }
