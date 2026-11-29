@@ -352,6 +352,83 @@ int main()
         CHECK(renderPeak(p, 8, midi) > 0.005f, "still sounds at 96 kHz");
     }
 
+    // editor_keys: the panel's keys reach the machine; sticky SHIFT works
+    {
+        DefBoxProcessor p;
+        p.prepareToPlay(44100, 512);
+        setChoice(p, "seqmode", 0);
+        std::unique_ptr<DefBoxEditor> ed(dynamic_cast<DefBoxEditor*>(p.createEditor()));
+        ed->keyDown(Key::Start, false);
+        ed->keyUp(Key::Start);
+        CHECK(renderPeak(p, 40) > 0.05f, "START on the panel plays C1");
+        ed->keyDown(Key::Stop, false);
+        ed->keyUp(Key::Stop);
+        ed->keyDown(Key::Shift, false);
+        ed->keyUp(Key::Shift);
+        CHECK(ed->keyLit(Key::Shift), "SHIFT clicked alone stays lit");
+        ed->keyDown(Key::N4, false);
+        ed->keyUp(Key::N4);
+        CHECK(!ed->keyLit(Key::Shift), "and goes out after the next key");
+        renderPeak(p, 2);
+        CHECK(p.display().mode == Mode::StepWrite, "sticky SHIFT, then 4: STEP WRITE");
+    }
+
+    // editor_space: Space is START only when START does something
+    {
+        DefBoxProcessor p;
+        p.prepareToPlay(44100, 512);
+        setChoice(p, "seqmode", 2);
+        renderPeak(p, 1);
+        std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+        CHECK(!ed->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)), "OFF: Space is passed on to the DAW");
+        setChoice(p, "seqmode", 0);
+        renderPeak(p, 1);
+        CHECK(ed->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)), "INT: Space is START");
+        CHECK(renderPeak(p, 40) > 0.05f, "and plays");
+    }
+
+    // editor_close_releases_keys: 7 + BD latched in TAP WRITE would erase the BD row; closing the panel lets go
+    {
+        DefBoxProcessor p;
+        p.prepareToPlay(44100, 512);
+        setChoice(p, "seqmode", 0);
+        keys(p, { { Key::Shift, true }, { Key::N4, true }, { Key::N4, false }, { Key::Shift, false } });
+        tap(p, Key::Bank);
+        tap(p, Key::Bank);
+        tap(p, Key::N1);
+        tap(p, Key::BD);
+        for (int i = 0; i < 16; ++i) tap(p, Key::Start);           // BD on every step of A1
+        keys(p, { { Key::Shift, true }, { Key::N5, true }, { Key::N5, false }, { Key::Shift, false } }); // TAP WRITE
+        renderPeak(p, 1);
+        const auto full = memoryOf(p);
+        tap(p, Key::Start);
+        renderPeak(p, 1);
+        {
+            std::unique_ptr<DefBoxEditor> ed(dynamic_cast<DefBoxEditor*>(p.createEditor()));
+            ed->keyDown(Key::N7, true);
+            ed->keyDown(Key::BD, true);
+        }
+        renderPeak(p, 2 * 44100 * 2 / 512);                         // two bars at 120 BPM
+        CHECK(memoryOf(p) == full, "closing the panel releases latched keys: the BD row is still full");
+    }
+
+    // editor_snapshot: the panel as a PNG, for checking the layout (build/renders/panel.png)
+    {
+        DefBoxProcessor p;
+        p.prepareToPlay(44100, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+        const auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.5f);
+        CHECK(img.getWidth() == 1500, "snapshot at 1.5x");
+        const auto dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                             .getParentDirectory().getParentDirectory().getParentDirectory().getChildFile("renders");
+        dir.createDirectory();
+        juce::FileOutputStream out(dir.getChildFile("panel.png"));
+        out.setPosition(0);
+        out.truncate();
+        juce::PNGImageFormat png;
+        CHECK(out.openedOk() && png.writeImageToStream(img, out), "panel.png written");
+    }
+
     // cpu: real-time factors at 48 kHz, 512-sample blocks, 10 s of audio each
     {
         auto measure = [](const char* what, int seqmode, bool pressStart, int retriggerEvery, bool onceAtStart) {
