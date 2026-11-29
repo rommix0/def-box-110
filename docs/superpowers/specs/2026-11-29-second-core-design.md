@@ -86,4 +86,10 @@ Identical output; busy case and preset C1 measured faster than today; user tries
   6 s), so the snare path's half stays the wall time.
 - Calls made: a counting semaphore (a wake-up left by a job the audio thread takes back must not overflow a binary
   one); the snare path renders in chunks of 512 host samples; guards at about 70-75% of the measured numbers.
+- After the review: the worker joins the hosts' MMCSS "Pro Audio" band on Windows (a plain high priority if refused)
+  and takes the audio thread's own scheduling on Linux; it copies the audio thread's floating-point control state
+  (flush-to-zero) with each job; if waiting for it overruns a quarter of the chunk's duration three times, the engine
+  goes back to one core until the next prepare() (never worse than one core); a failed thread start leaves the
+  engine on one core. The golden hash is pinned per platform (MSVC x64, GCC x64 Linux), and every exactness test
+  also compares against a single-thread render of the same run. Windows and Linux: ALL PASS (173 tests).
 

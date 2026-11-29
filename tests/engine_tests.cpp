@@ -13,6 +13,9 @@
 #include <vector>
 
 #include "harness.h"
+#if defined(_M_X64) || defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 TEST(harness_runs) { CHECK(true, ""); }
 
@@ -725,7 +728,7 @@ TEST(test_generated_kernel_survives_value_override)
 // separate outputs, as an FNV-1a hash of the float bytes. Captured before the engine was split into paths and
 // threads (2026-11-29); any change to the arithmetic or its order shows up here.
 namespace {
-uint64_t engineHash(int block, bool parallel = true, bool stalled = false)
+uint64_t engineHash(int block, bool parallel = true, bool stalled = false, int workerDelayMs = 0, Engine** keep = nullptr)
 {
     auto e = std::make_unique<Engine>();
     std::string err;
@@ -733,6 +736,7 @@ uint64_t engineHash(int block, bool parallel = true, bool stalled = false)
     e->setControls(0.5f, 0.7f, 0.8f);
     e->setParallel(parallel);
     e->setWorkerStalled(stalled);
+    e->setWorkerDelayMs(workerDelayMs);
     // BD and CP on their own outputs, the rest in main: both kinds of output are covered.
     const int n = 2 * 48000;
     std::vector<float> m(block), bdOwn(block), cpOwn(block), allMain, allBd, allCp;
@@ -745,6 +749,7 @@ uint64_t engineHash(int block, bool parallel = true, bool stalled = false)
         allBd.insert(allBd.end(), bdOwn.begin(), bdOwn.begin() + len);
         allCp.insert(allCp.end(), cpOwn.begin(), cpOwn.begin() + len);
     }
+    if (keep) *keep = e.release();             // the caller inspects (and deletes) it
     uint64_t h = 1469598103934665603ull;
     for (const auto* v : { &allMain, &allBd, &allCp }) {
         const auto* bytes = reinterpret_cast<const unsigned char*>(v->data());
@@ -752,14 +757,25 @@ uint64_t engineHash(int block, bool parallel = true, bool stalled = false)
     }
     return h;
 }
-constexpr uint64_t kGoldenBusy = 0x0d73c0c9f3f57e2eull; // captured 2026-11-29 from the single-thread engine (1121897)
+// The maths libraries round differently, so the pinned value is per platform: MSVC x64 captured before the engine
+// was split (1121897); GCC x64 (Linux) captured from the single-thread engine after the split. Every test also
+// compares against a single-thread render of the same run, which holds on any platform.
+#if defined(_MSC_VER) && defined(_M_X64)
+constexpr uint64_t kGoldenBusy = 0x0d73c0c9f3f57e2eull;
+#elif defined(__GNUC__) && defined(__x86_64__) && defined(__linux__)
+constexpr uint64_t kGoldenBusy = 0x4983f79768039469ull;
+#else
+constexpr uint64_t kGoldenBusy = 0;           // unknown platform: only the same-run comparisons apply
+#endif
+uint64_t singleThreadHash() { static const uint64_t h = engineHash(512, false); return h; }
+bool golden(uint64_t h) { return h == singleThreadHash() && (kGoldenBusy == 0 || h == kGoldenBusy); }
 }
 
 TEST(test_engine_golden_busy)
 {
     const uint64_t h = engineHash(512);
     std::printf("     busy render hash 0x%016llx\n", (unsigned long long)h);
-    CHECK(h == kGoldenBusy, "the engine's output is exactly the pinned one");
+    CHECK(golden(h), "the engine's output is exactly the pinned one");
 }
 
 TEST(test_engine_golden_blocks)
@@ -767,7 +783,7 @@ TEST(test_engine_golden_blocks)
     for (int block : { 1, 64, 1023, 2048 }) {
         const uint64_t h = engineHash(block);
         std::printf("     block %d: 0x%016llx\n", block, (unsigned long long)h);
-        CHECK(h == kGoldenBusy, "block " + std::to_string(block) + ": the pinned exact output");
+        CHECK(golden(h), "block " + std::to_string(block) + ": the pinned exact output");
     }
 }
 
@@ -776,14 +792,39 @@ TEST(test_engine_golden_blocks)
 TEST(test_parallel_matches_golden)
 {
     for (int block : { 1, 64, 512, 1023, 2048 }) {
-        CHECK(engineHash(block, true) == kGoldenBusy, "parallel, block " + std::to_string(block) + ": the pinned exact output");
-        CHECK(engineHash(block, false) == kGoldenBusy, "single thread, block " + std::to_string(block) + ": the pinned exact output");
+        CHECK(golden(engineHash(block, true)), "parallel, block " + std::to_string(block) + ": the pinned exact output");
+        CHECK(golden(engineHash(block, false)), "single thread, block " + std::to_string(block) + ": the pinned exact output");
     }
 }
 
 TEST(test_parallel_worker_stalled)
 {
-    for (int block : { 64, 512 }) CHECK(engineHash(block, true, true) == kGoldenBusy, "worker stalled: the audio thread steals every job");
+    for (int block : { 64, 512 }) CHECK(golden(engineHash(block, true, true)), "worker stalled: the audio thread steals every job");
+}
+
+// A worker that takes jobs but then runs late (here: sleeps 20 ms after taking each one) must not hold the audio
+// thread up for long: after a few overruns the engine goes back to one core. Output unchanged throughout.
+TEST(test_parallel_falls_back_when_worker_late)
+{
+    Engine* e = nullptr;
+    CHECK(golden(engineHash(512, true, false, 20, &e)), "a late worker: the output is still exact");
+    CHECK(e && !e->parallelActive(), "and the engine has gone back to one core");
+    std::unique_ptr<Engine> owned(e);
+    CHECK(owned->prepare(48000), "prepare again");
+    CHECK(owned->parallelActive(), "prepare() gives the worker another chance");
+}
+
+// Under the plugin's flush-to-zero setting the worker computes like the audio thread (it copies the floating-point
+// control state with each job), so the output stays identical.
+TEST(test_parallel_matches_under_ftz)
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    const unsigned csr = _mm_getcsr();
+    _mm_setcsr(csr | 0x8040);                   // FTZ and DAZ, as juce::ScopedNoDenormals sets them
+    const uint64_t a = engineHash(512, false), b = engineHash(512, true);
+    _mm_setcsr(csr);
+    CHECK(a == b, "flush-to-zero: the worker's chunks equal the audio thread's");
+#endif
 }
 
 TEST(test_parallel_reprepare_and_destroy)

@@ -55,7 +55,12 @@ public:
     // The snare path runs on a worker thread (on by default); off runs everything on the calling thread. Either
     // way the output is identical.
     void setParallel(bool on) { parallel = on; }
+    // The worker is in use: parallel, the thread exists, and it hasn't overrun its budget kMaxOverruns times since
+    // the last prepare() (a late worker sends the engine back to one core, so it is never worse than one core).
+    bool parallelActive() const { return parallel && lane && !degraded; }
     void setWorkerStalled(bool s) { if (lane) lane->stalled = s; } // tests: the worker never takes a job
+    void setWorkerDelayMs(int ms) { if (lane) lane->delayMs = ms; } // tests: the worker sleeps after taking a job
+    static constexpr int kMaxOverruns = 3;     // waits longer than a quarter of the chunk's duration
 
 private:
     struct Pending { int offset; uint8_t mask; };
@@ -85,10 +90,18 @@ private:
         int nq = 0, c0 = 0, len = 0, nBlock = 0;
         std::atomic<int> state { 0 };
         std::atomic<bool> stop { false }, stalled { false };
+        std::atomic<int> delayMs { 0 };
+        unsigned csr = 0;                      // the audio thread's floating-point control state (x86 MXCSR)
+        // The audio thread's scheduling (POSIX), copied to the worker once known.
+        std::atomic<bool> schedKnown { false };
+        int schedPolicy = 0, schedPriority = 0;
         std::counting_semaphore<1 << 30> go { 0 }; // counting: a wake-up left by a stolen job is harmless
         std::thread th;                        // last: starts once everything above exists
     };
-    bool parallel = true;
+    bool parallel = true, degraded = false;
+    int overruns = 0;
+    double hostSr = 48000.0;
+    bool schedSent = false;
     std::unique_ptr<SnarePath> snare;
     std::array<float, kChunk> bdv {}, met {};
     std::unique_ptr<Lane> lane;                // after snare: destroyed (joined) before it
