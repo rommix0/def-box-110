@@ -1,6 +1,7 @@
 # Def Box 110: the snare circuit on a second core (short design)
 
-Date: 2026-11-29. Status: draft, for the user's approval.
+Date: 2026-11-29. Status: approved by the user 2026-11-29 ("starting with two cores that is. if the other sound modules need it,
+let's apply the method to them as well. otherwise approved.").
 
 ## Intent
 
@@ -18,9 +19,16 @@ about 36% (metals + their oscillators), BD about 2%. The user chose to move the 
   finished its own, the audio thread does it itself (so a starved or missing worker costs only the speed-up).
 - No allocation or locks on the audio thread; no busy worker when nothing plays.
 
-## Non-goals
+## Other circuits (user: "if the other sound modules need it, let's apply the method to them as well")
 
-- Moving the metals (or more blocks) to further cores — a later step if wanted ("starting with two").
+The engine is split into three independent **paths**, each rendering a block into host-rate arrays: the snare/clap
+path (`sdcp` and its own noise clock), the metals path (sources + metals, which listen to each other), and the BD
+path. Any path can be handed to a worker with the same job handoff. Starting with two cores, the snare path goes to
+the worker. **The metals path gets a second worker only if measurement shows the audio thread is then the
+bottleneck** (block wall time with it on a worker at least 10% shorter in the busy case). BD (about 2% of a core)
+stays on the audio thread.
+
+## Non-goals
 - Any change to the voices, the solver or the sound.
 
 ## Why it can run on its own
