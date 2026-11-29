@@ -1,6 +1,6 @@
 # Def Box 110, piece 2: the sequencer (design)
 
-Status: draft, 2026-11-28.
+Status: approved by the user, 2026-11-28 (with the clock switch made explicit).
 
 ## Intent
 
@@ -105,6 +105,13 @@ Plain C++, no JUCE, no allocation after construction.
   Def Box 55's sequencer: the clock runs on absolute sample times so block size never matters, and
   host sync keeps "next step not yet played" while the DAW plays continuously, re-deriving only after
   a jump, with loop wraps inside a block taken from the host's loop points.
+- **Clock switch (user's call):** `setClock()` switches between INT, HOST and OFF at any time,
+  including while playing, as Def Box 55's SEQUENCER switch does (the panel piece will show it as a
+  switch). HOST is the default, as in Def Box 55. With no host (`HostTime*` null, as in the standalone
+  app), HOST behaves like INT.
+  Switching while playing (designer's call): playback on the old clock stops at once. In HOST, if the
+  DAW is playing, the sequencer then follows it from its current position, re-derived as after a jump.
+  INT waits for START. OFF stays silent. Edits, mode and selection are untouched by a switch.
 - **Timing (designer's call):** every pattern fills one bar of four quarter notes. A 16-step pattern
   steps in 16ths, a 12-step pattern in eighth-note triplets (as Def Box 55's 12-step rhythms do). The
   manual says the original's triplet patterns run at a slightly different tempo, so songs that mix the
@@ -248,6 +255,8 @@ accept the set.
   128, MEASURE UP/DOWN and both held, MEASURE RESET.
 - Presets are read-only through both layers.
 - Pattern changes land on the bar line; 12- and 16-step bars are equally long.
+- The clock switch: INT → HOST → OFF → INT in every order, while stopped and while playing, in each
+  mode; no stuck notes, no double steps, and HOST picks up the DAW's position on the next step.
 - Host sync: Def Box 55's tests carried over (continuous play, jumps, loop wraps, drifting position),
   plus song measures following DAW bars.
 - Block-size invariance: the same key events and audio in blocks of 1, 64 and 512 give the same output.
