@@ -133,6 +133,9 @@ private:
     bool useKernel = true;
     std::vector<double> stampBase, lu;
     std::vector<int> idxOfOff;
+    // lu indices of each device's matrix entries, -1 where a terminal is ground: diodes (a,a) (k,k) (a,k) (k,a);
+    // transistors [row c,b,e][column b,c,e]; op-amps (row, out) (row, pole).
+    std::vector<int> dioIdx, bjtIdx, ampIdx;
     std::vector<int> capIdx;
     double stampH = -1;
     bool stampBe = false;

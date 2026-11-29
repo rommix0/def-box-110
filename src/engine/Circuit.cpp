@@ -286,17 +286,26 @@ void Circuit::assemble(bool dc, bool sparse)
         }
     }
     // Diodes, linearised at their (limited) junction voltages.
-    for (auto& d : dio) {
+    // A matrix entry: by its precomputed lu index on the sparse path, by position on the dense one.
+    auto add = [&](int idx, int r, int c, double val) {
+        if (sparse) lu[(size_t)idx] += val;
+        else a[(size_t)r * m + c] += val;
+    };
+    for (size_t di = 0; di < dio.size(); ++di) {
+        auto& d = dio[di];
+        const int* ix = &dioIdx[4 * di];
         const double nvt = d.n * kVt, e = safeExp(d.vd / nvt);
         d.e = e;
         const double id = d.is * (e - 1) + kGmin * d.vd, g = d.is * e / nvt + kGmin, ieq = id - g * d.vd;
-        if (d.a > 0) { at(d.a - 1, d.a - 1) += g; b[d.a - 1] -= ieq; }
-        if (d.k > 0) { at(d.k - 1, d.k - 1) += g; b[d.k - 1] += ieq; }
-        if (d.a > 0 && d.k > 0) { at(d.a - 1, d.k - 1) -= g; at(d.k - 1, d.a - 1) -= g; }
+        if (d.a > 0) { add(ix[0], d.a - 1, d.a - 1, g); b[d.a - 1] -= ieq; }
+        if (d.k > 0) { add(ix[1], d.k - 1, d.k - 1, g); b[d.k - 1] += ieq; }
+        if (d.a > 0 && d.k > 0) { add(ix[2], d.a - 1, d.k - 1, -g); add(ix[3], d.k - 1, d.a - 1, -g); }
     }
     // Transistors: Ebers-Moll transport model in NPN form; for a PNP every junction voltage and current flips
     // sign, and the node Jacobian comes out the same.
-    for (auto& q : bjt) {
+    for (size_t qi = 0; qi < bjt.size(); ++qi) {
+        auto& q = bjt[qi];
+        const int* qx = &bjtIdx[9 * qi];
         const double ef = safeExp(q.vbe / kVt), er = safeExp(q.vbc / kVt);
         q.ef = ef;
         q.er = er;
@@ -324,20 +333,21 @@ void Circuit::assemble(bool dc, bool sparse)
             double rhs = cur[t];
             for (int k = 0; k < 3; ++k) {
                 rhs -= jac[t][k] * vlin[k];
-                if (by[k] > 0) at(nd[t] - 1, by[k] - 1) += jac[t][k];
+                if (by[k] > 0) add(qx[3 * t + k], nd[t] - 1, by[k] - 1, jac[t][k]);
             }
             b[nd[t] - 1] -= rhs;
         }
         (void)vby;
     }
     // Op-amp outputs: v_out = limit(v_pole), linearised.
-    for (auto& p : amp) {
+    for (size_t pi = 0; pi < amp.size(); ++pi) {
+        auto& p = amp[pi];
         double f, df;
         const double vp = v(p.p);
         p.vpLin = vp;
         limiter(vp, ampLo, ampHi, f, df);
-        if (p.out > 0) at(p.row, p.out - 1) += 1;
-        at(p.row, p.p - 1) -= df;
+        if (p.out > 0) add(ampIdx[2 * pi], p.row, p.out - 1, 1.0);
+        add(ampIdx[2 * pi + 1], p.row, p.p - 1, -df);
         b[p.row] = f - df * vp;
     }
 }
@@ -464,6 +474,19 @@ void Circuit::buildSparse()
         if (cb >= 0) capIdx[4 * k + 1] = idxOf[(size_t)cb * m + cb];
         if (ca >= 0 && cb >= 0) { capIdx[4 * k + 2] = idxOf[(size_t)ca * m + cb]; capIdx[4 * k + 3] = idxOf[(size_t)cb * m + ca]; }
     }
+    auto ix = [&](int r, int c) { return r >= 0 && c >= 0 ? idxOf[(size_t)r * m + c] : -1; };
+    dioIdx.assign(dio.size() * 4, -1);
+    for (size_t k = 0; k < dio.size(); ++k) {
+        const int da = dio[k].a - 1, dk = dio[k].k - 1;
+        dioIdx[4 * k] = ix(da, da); dioIdx[4 * k + 1] = ix(dk, dk); dioIdx[4 * k + 2] = ix(da, dk); dioIdx[4 * k + 3] = ix(dk, da);
+    }
+    bjtIdx.assign(bjt.size() * 9, -1);
+    for (size_t k = 0; k < bjt.size(); ++k) {
+        const int nd[3] = { bjt[k].c, bjt[k].b, bjt[k].e }, by[3] = { bjt[k].b, bjt[k].c, bjt[k].e };
+        for (int t = 0; t < 3; ++t) for (int j = 0; j < 3; ++j) bjtIdx[9 * k + 3 * t + j] = ix(nd[t] - 1, by[j] - 1);
+    }
+    ampIdx.assign(amp.size() * 2, -1);
+    for (size_t k = 0; k < amp.size(); ++k) { ampIdx[2 * k] = ix(amp[k].row, amp[k].out - 1); ampIdx[2 * k + 1] = ix(amp[k].row, amp[k].p - 1); }
     stampBase.assign(resetOff.size(), 0.0);
     sparseOk = true;
     kernel = findKernel(planSignature());
