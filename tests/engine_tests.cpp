@@ -560,6 +560,63 @@ TEST(test_optimised_matches_reference)
     CHECK(std::fabs(pa - pb) <= 1e-5 * pa, "oscillator period unchanged (1e-5)");
 }
 
+// Each block stops solving once a hit's tail is under -80 dB re 1 V (the voltage-controlled amplifiers leak noise
+// at -80 to -110 dB for seconds): within 3.5 s of one hit.
+TEST(test_blocks_sleep_after_tails)
+{
+    struct V { const char* name; const char* circuit; const char* line; };
+    const V v[] = { { "bd", "bd", "BD" }, { "sd", "sdcp", "SD" }, { "cp", "sdcp", "CP" },
+                    { "ch", "metals", "CH" }, { "oh", "metals", "OH" }, { "cy", "metals", "CY" } };
+    for (const auto& x : v) {
+        SourcesBlock src;
+        src.prepare();
+        VoiceBlock b;
+        b.prepare(x.circuit);
+        if (std::string(x.line) == "CP") fireClap(b, ClapTiming {}); else b.fire(b.line(x.line));
+        int at = -1;
+        for (int i = 0; i < (int)(4.0 * kSimRate) && at < 0; ++i) { src.step(); b.step(src); if (b.sleeping()) at = i; }
+        std::printf("     %s: asleep %.2f s after the hit\n", x.name, at / kSimRate);
+        CHECK(at >= 0 && at < 3.5 * kSimRate, std::string(x.name) + " block asleep within 3.5 s");
+    }
+}
+
+// A paused cymbal source stops solving but keeps clocking its register (the drums' noise carries on unchanged);
+// resumed, its oscillators run at their periods.
+TEST(test_sources_pause)
+{
+    SourcesBlock a, b;
+    a.prepare();
+    b.prepare();
+    b.setPaused(true);
+    const long long it0 = b.circuit().iterations();
+    bool same = true;
+    for (int i = 0; i < (int)(0.5 * kSimRate); ++i) {
+        a.step();
+        b.step();
+        same = same && a.edge().fired == b.edge().fired && a.edge().volts == b.edge().volts && a.edge().frac == b.edge().frac;
+    }
+    CHECK(b.circuit().iterations() == it0, "no solving while paused");
+    CHECK(same && a.registerState() == b.registerState(), "register and noise edges unchanged by the pause");
+    b.setPaused(false);
+    std::vector<double> y;
+    for (int i = 0; i < (int)(0.1 * kSimRate); ++i) { b.step(); y.push_back(b.circuit().v(b.circuit().node("osc1"))); }
+    const double p = periodMs(y, 3.0);
+    std::printf("     resumed: osc1 period %.4f ms\n", p);
+    CHECK(std::fabs(p - 0.8974) <= 0.001 * 0.8974, "osc1 period after the pause");
+}
+
+// The engine pauses the cymbal source while the metals block sleeps: a cymbal long after the last one sounds the same.
+TEST(test_engine_cymbal_after_pause)
+{
+    auto e = makeEngine(0.5f, 0.0f, 1.0f, 44100);
+    const auto x = renderEngine(e, 8 * 44100, { { 0, HCY }, { 5 * 44100, HCY } }).main;
+    const std::vector<float> h1(x.begin(), x.begin() + 2 * 44100), h2(x.begin() + 5 * 44100, x.begin() + 7 * 44100);
+    const double p1 = peakAbs(h1), p2 = peakAbs(h2), d1 = envDecayMs(h1, 44100), d2 = envDecayMs(h2, 44100);
+    std::printf("     cy: first peak %.3f decay %.1f ms; after the pause %.3f, %.1f ms\n", p1, d1, p2, d2);
+    CHECK(std::fabs(20 * std::log10(p2 / p1)) <= 1.0, "peak within 1 dB");
+    CHECK(std::fabs(d2 - d1) <= 0.02 * d1, "decay within 2%");
+}
+
 // ---------------------------------------------------------------- Circuit solver
 #include "Circuit.h"
 

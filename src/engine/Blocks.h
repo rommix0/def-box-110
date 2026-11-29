@@ -39,6 +39,9 @@ public:
     double noiseLevel() const { return level; }    // Q18 now, volts
     const Circuit& circuit() const { return c; }
     void setReference(bool r) { c.setReference(r); }
+    // Paused: the register keeps clocking (edge() as ever) but the circuit isn't solved; hat() and cym() hold.
+    // The engine pauses it while the metals block, its only listener, sleeps.
+    void setPaused(bool p) { paused = p; }
     uint32_t registerState() const { return reg.state; }
     long long clocks() const { return nClocks; }
 
@@ -50,6 +53,7 @@ private:
     double phase = 0, level = 0;
     NoiseEdge lastEdge;
     long long nClocks = 0;
+    bool paused = false;
 };
 
 // One voice netlist (metals, bd, sdcp): its TRIG lines, its inputs and its outputs.
@@ -86,8 +90,9 @@ private:
     long long t = 0;
     double pulseMs = 1.33, i2 = 0;            // the CPU pulse (see Tuning::pulseMs)
     // Sleep: after kQuietMs with every output under kQuietVolts and no pulse pending the block stops solving and
-    // outputs 0; the next pulse wakes it at its DC operating point (where it had settled anyway).
-    static constexpr double kQuietVolts = 1e-7, kQuietMs = 50;
+    // outputs 0; the next pulse wakes it at its DC operating point. -80 dB re 1 V (about -88 dBFS in main): the
+    // voltage-controlled amplifiers leak noise below that for seconds (user's call: sleep under -80 dB).
+    static constexpr double kQuietVolts = 1e-4, kQuietMs = 50;
     bool asleep = false, reference = false;
     long long quiet = 0;
     double lastHat = 3, lastCym = 3, lastNoise = 0;

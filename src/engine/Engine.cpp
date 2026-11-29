@@ -53,6 +53,7 @@ void Engine::process(float* main, float* const* own, int n)
             else ++a;
         }
         for (int k = rs[0].need(); k > 0; --k) {
+            src.setPaused(metals.sleeping());
             src.step();
             const double vBd = bd.step(src), vSd = sdcp.step(src), vCp = sdcp.out2(), vM = metals.step(src);
             rs[OBD].push((float)(kVoltsToFloat * kPotToWiper * vBd));

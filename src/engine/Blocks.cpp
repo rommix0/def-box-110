@@ -39,8 +39,9 @@ void SourcesBlock::step()
         level = reg.clock() ? kRail : 0.0;
         ++nClocks;
         lastEdge = { true, level, phase / inc };   // the clock came phase / inc samples before this sample
-        c.setSource(noiseSrc, level, lastEdge.frac);
     }
+    if (paused) return;
+    c.setSource(noiseSrc, level, lastEdge.fired ? lastEdge.frac : 0.0); // no change: nothing; resumed: one edge
     c.step();
 }
 
