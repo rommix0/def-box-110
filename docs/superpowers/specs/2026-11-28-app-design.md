@@ -223,6 +223,11 @@ automates all of these; keys are not parameters.
   once (piece 1's measured worst case), so the plugin can use most of one core at its busiest.
   Small DAW buffers may crackle. This piece measures it in the standalone and reports; the known
   follow-up is pre-solving the linear part of the circuits (piece 1, "not done", worth maybe 2-3x).
+  - **Measured in this piece** (the processor, 48 kHz, 512-sample blocks, reference PC): every voice
+    once with the tails decaying 4.0x real time; **preset C1 playing 0.80x**; every voice retriggered
+    every 250 ms 0.58x. Patterns that keep the metals sounding (hi-hats on every eighth plus a cymbal)
+    keep that block awake, so they run below real time. The app crackles on them until the engine is
+    faster: the next piece, before the user's DAW try-out.
 - **Sticky SHIFT / latching** is our invention for a mouse; the user may want it different once they
   try it.
 
@@ -230,3 +235,17 @@ automates all of these; keys are not parameters.
 
 Exact panel geometry and colours (checked by screenshot), icon artwork, how the editor's key
 components are structured, smoothing of the routing switch, FIFO size details.
+
+## Calls made during the build
+
+- `Machine::mode()` added (audio thread only), so the processor can tell STEP WRITE without reading
+  the display handoff, which takes a mutex.
+- `PanelKeys` lives in `src/engine/PanelKeys.h` and the MIDI helpers in `src/engine/Midi.h`, plain C++,
+  tested in `engine_tests` (`pk_*`, `ao_*`, `midi_*`).
+- The editor's tests drive `DefBoxEditor::keyDown` / `keyUp`, which the keys' mouse handlers call; the
+  right- / Ctrl-click mapping itself is checked by hand.
+- The CPU figures are reported by `processor_smoke`, not pass/fail; only piece 1's case is guarded
+  (at least 1.2x), so a slowdown still fails the test.
+- The small icon is drawn on a 32-unit canvas: JUCE picks the 16 px frame by the drawing's extent.
+- The build can reuse an existing JUCE 9.0.6 checkout (`-DFETCHCONTENT_SOURCE_DIR_JUCE=...`);
+  `tools/third_party_notices.py` then takes it from `JUCE_SRC`.
