@@ -23,7 +23,7 @@ struct Tuning {
     double pulseMs = 1.33;
     ClapTiming clap;
     bool reference = false;                    // true: every CPU optimisation off (null tests)
-    double simRate = kSimRate;                 // every block's simulation rate, Hz (48-192 kHz)
+    double simRate = kSimRate;                 // every block's simulation rate, Hz (96-192 kHz: above the noise register's 80 kHz clock)
 };
 
 // The voicing board, simulated: the cymbal source and the voice blocks at Tuning::simRate, each output resampled to

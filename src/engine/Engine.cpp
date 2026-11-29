@@ -5,7 +5,7 @@ namespace defbox {
 
 bool Engine::prepare(double sr, const Tuning& t, std::string* err)
 {
-    const double simSr = std::clamp(t.simRate, 48000.0, 192000.0);
+    const double simSr = std::clamp(t.simRate, 96000.0, 192000.0);
     if (!src.prepare(t.parts[Tuning::Sources], err, simSr)) return false;
     if (!bd.prepare("bd", t.parts[Tuning::Bd], err, simSr)) return false;
     if (!sdcp.prepare("sdcp", t.parts[Tuning::SdCp], err, simSr)) return false;
