@@ -616,3 +616,186 @@ TEST(sq_clock_switch_every_order)
             CHECK(a == Clock::Off || before == 6, name + ": steps 0-5 played before the switch");
         }
 }
+
+// ---------------------------------------------------------------- Task 4: keys: modes, selection, step write, live play
+#include "Keys.h"
+
+namespace {
+uint8_t press(Keys& k, Key key)
+{
+    const uint8_t h = k.handle({ 0, key, true });
+    k.handle({ 0, key, false });
+    return h;
+}
+
+uint8_t shifted(Keys& k, Key key)
+{
+    k.handle({ 0, Key::Shift, true });
+    const uint8_t h = press(k, key);
+    k.handle({ 0, Key::Shift, false });
+    return h;
+}
+
+// The manual's step-write example (owner's manual pp. 14-16): bass drum on every beat of pattern A1.
+void manualStepWrite(Keys& k)
+{
+    shifted(k, Key::N4);                      // STEP WRITE
+    press(k, Key::Bank); press(k, Key::Bank); // C -> D -> A
+    press(k, Key::N1);                        // A1
+    press(k, Key::BD);
+    for (int beat = 0; beat < 4; ++beat) {
+        press(k, Key::Start);
+        for (int i = 0; i < 3; ++i) press(k, Key::Stop);
+    }
+}
+} // namespace
+
+TEST(sq_keys_start_state)
+{
+    Sequencer s;
+    Keys k(s);
+    const Display d = k.display();
+    CHECK(k.mode() == Mode::PatternPlay && d.bank == 2 && d.number == 1 && s.selectedPattern() == 16, "pattern play, C1");
+    CHECK(d.song == 0 && d.measure == 0 && d.bottomRow == HAC && d.cursorStep == -1, "song I, 000, AC row, no cursor");
+}
+
+TEST(sq_keys_manual_step_write)
+{
+    Sequencer s;
+    s.setClock(Clock::Int);
+    Keys k(s);
+    manualStepWrite(k);
+    const Pattern& p = s.pattern(0);
+    for (int i = 0; i < 16; ++i) CHECK(p.steps[(size_t)i] == (i % 4 == 0 ? HBD : 0), "step " + std::to_string(i));
+    CHECK(!s.running(), "START writes, it doesn't start, in STEP WRITE");
+    shifted(k, Key::N2);
+    CHECK(k.mode() == Mode::PatternPlay, "PATTERN PLAY");
+    press(k, Key::Start);
+    CHECK(s.running() && s.selectedPattern() == 0, "the written pattern plays");
+}
+
+TEST(sq_keys_display)
+{
+    Sequencer s;
+    Keys k(s);
+    manualStepWrite(k);
+    const Display d = k.display();
+    for (int i = 0; i < 16; ++i) CHECK(d.grid[3][(size_t)i] == (i % 4 == 0), "BD row " + std::to_string(i));
+    CHECK(d.cursorStep == 0 && d.cursorRow == 3 && d.bank == 0 && d.number == 1 && d.mode == Mode::StepWrite && d.measure == 0,
+          "cursor back at step 1 on the BD row, A1, STEP WRITE");
+    CHECK(d.length == 16, "16-step marker");
+}
+
+TEST(sq_keys_step_write_rows)
+{
+    Sequencer s;
+    Keys k(s);
+    shifted(k, Key::N4);
+    press(k, Key::N1);
+    press(k, Key::SD);
+    press(k, Key::Start);
+    CHECK(k.display().cursorRow == 2 && k.display().cursorStep == 1, "SD row, cursor moved");
+    const uint8_t h = press(k, Key::CP);
+    const Display d = k.display();
+    CHECK(h == HCP && d.cursorRow == 4 && d.bottomRow == HCP && d.cursorStep == 0, "CP: bottom row, cursor back to 1, sounds");
+    CHECK(press(k, Key::Accent) == 0 && k.display().bottomRow == HAC, "ACCENT selects the AC row and sounds nothing");
+}
+
+TEST(sq_keys_stop_clears)
+{
+    Sequencer s;
+    Keys k(s);
+    shifted(k, Key::N4);
+    press(k, Key::Bank); press(k, Key::Bank);
+    press(k, Key::N1);
+    press(k, Key::BD);
+    press(k, Key::Start);
+    for (int i = 0; i < 15; ++i) press(k, Key::Stop);   // round to step 1 again
+    CHECK(k.display().cursorStep == 0 && s.pattern(0).steps[0] == HBD, "wrapped after 16 steps");
+    press(k, Key::Stop);
+    CHECK(s.pattern(0).steps[0] == 0, "STOP clears the dot under the cursor");
+}
+
+TEST(sq_keys_pattern_clear)
+{
+    Sequencer s;
+    Keys k(s);
+    manualStepWrite(k);
+    shifted(k, Key::N7);
+    CHECK(s.pattern(0).steps == (std::array<uint8_t, 16>{}), "PATTERN CLEAR empties A1");
+    press(k, Key::Bank); press(k, Key::Bank);           // A -> B -> C
+    press(k, Key::N1);
+    const Pattern before = s.pattern(16);
+    shifted(k, Key::N7);
+    press(k, Key::BD);
+    press(k, Key::Start);
+    CHECK(s.pattern(16).steps == before.steps, "a preset can't be cleared or written");
+    CHECK(k.display().cursorStep == 1, "the cursor still moves on a preset");
+}
+
+TEST(sq_keys_12_16)
+{
+    Sequencer s;
+    Keys k(s);
+    shifted(k, Key::N4);
+    press(k, Key::Bank); press(k, Key::Bank);
+    press(k, Key::N1);
+    s.setStep(0, 14, HSD, true);
+    shifted(k, Key::N6);
+    CHECK(s.pattern(0).length == 12 && k.display().length == 12, "12 steps");
+    for (int i = 0; i < 12; ++i) press(k, Key::Stop);
+    CHECK(k.display().cursorStep == 0, "the cursor wraps after 12");
+    shifted(k, Key::N6);
+    CHECK(s.pattern(0).length == 16 && s.pattern(0).steps[14] == HSD, "16 again, steps 13-16 kept");
+}
+
+TEST(sq_keys_modes_ignored_running)
+{
+    Sequencer s;
+    s.setClock(Clock::Int);
+    Keys k(s);
+    press(k, Key::Start);
+    CHECK(s.running(), "running");
+    shifted(k, Key::N4);
+    CHECK(k.mode() == Mode::PatternPlay, "mode keys are ignored while running");
+    press(k, Key::Stop);
+    shifted(k, Key::N4);
+    CHECK(k.mode() == Mode::StepWrite, "and work when stopped");
+}
+
+TEST(sq_keys_host_mode_at_bar)
+{
+    auto s = hostSeq();
+    Keys k(s);
+    long long now = 0;
+    runHost(s, now, 0.0, 120, 10000);
+    shifted(k, Key::N4);
+    CHECK(k.mode() == Mode::PatternPlay, "the DAW plays: the new mode waits for the bar line");
+    const auto v = runHost(s, now, 10000 * ppqPerSample(120), 120, 96000);
+    CHECK(k.mode() == Mode::StepWrite, "STEP WRITE from the bar line");
+    for (const auto& e : v) CHECK(e.at < 96000, "and the steps stop there");
+}
+
+TEST(sq_keys_live_play)
+{
+    Sequencer s;
+    Keys k(s);
+    CHECK(press(k, Key::BD) == HBD, "BD sounds");
+    k.handle({ 0, Key::Accent, true });
+    CHECK(press(k, Key::SD) == (HSD | HAC), "ACCENT held: an accented hit");
+    k.handle({ 0, Key::Accent, false });
+    CHECK(press(k, Key::Accent) == 0, "ACCENT alone sounds nothing");
+    shifted(k, Key::N1);
+    CHECK(press(k, Key::CY) == HCY, "SONG PLAY: keys play live too");
+}
+
+TEST(sq_keys_bank_cycle)
+{
+    Sequencer s;
+    Keys k(s);
+    const int expect[] = { 3, 0, 1, 2 };
+    for (int b : expect) { press(k, Key::Bank); CHECK(k.display().bank == b, std::to_string(b)); }
+    press(k, Key::Bank);
+    press(k, Key::N3);
+    CHECK(s.selectedPattern() == 26 && k.display().number == 3, "D3");
+}

@@ -71,6 +71,7 @@ public:
     void start();                                // ignored when holding, under OFF, or while the DAW drives it
     void stop();                                 // ignored while the DAW drives it; the song position stays
     bool running() const { return isRunning; }
+    bool hostDriving() const { return hostDriven; } // the last block had a valid host under HOST
     // Fires the steps in [0, n) at sample offsets. host may be nullptr. Returns the number written to out.
     int process(int n, const HostTime* host, StepEvent* out, int maxOut);
     double stepPosition() const;                 // running: fractional 0-based step in the bar
