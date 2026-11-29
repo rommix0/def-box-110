@@ -187,9 +187,26 @@ void Sequencer::beginBar()
     barPat = barIsSong ? measurePattern(songPosition()) : sel;
 }
 
+void Sequencer::setClock(Clock c)
+{
+    if (c == clk) return;
+    clk = c;
+    hostDriven = false;                         // until a block shows a valid host again
+    halt();
+}
+
+void Sequencer::halt()
+{
+    isRunning = false;
+    nextStep = 0;
+    syncCont = false;
+    lastBar = -1;
+    lastStep = -1;
+}
+
 void Sequencer::start()
 {
-    if (hold || isRunning) return;
+    if (hold || isRunning || clk == Clock::Off || hostDriven) return;
     isRunning = true;
     barStart = (double)now;
     beginBar();
@@ -197,29 +214,51 @@ void Sequencer::start()
 
 void Sequencer::stop()
 {
-    isRunning = false;
-    nextStep = 0;
+    if (!hostDriven) halt();
 }
 
 void Sequencer::endBar()
 {
     barStart += barSamples();
+    ++barIndex;
     const bool wasSong = barIsSong;
     if (targetPend) {
         playing = pendPlay;
         hold = pendHold;
         targetPend = false;
-        if (hold) { stop(); return; }
+        if (hold) { halt(); return; }
     }
     if (wasSong && playing == Play::Song) {
         int& pos = songPos[(size_t)songSel];
         if (pos == mem.songs[(size_t)songSel].dc) pos = 0;
-        else if (++pos >= kMeasures) { pos = 0; stop(); return; }
+        else if (++pos >= kMeasures) { pos = 0; halt(); return; }
     }
     beginBar();
 }
 
-int Sequencer::process(int n, const HostTime*, StepEvent* out, int maxOut)
+int Sequencer::process(int n, const HostTime* host, StepEvent* out, int maxOut)
+{
+    int k = 0;
+    if (clk == Clock::Off) {
+        if (isRunning) halt();
+        hostDriven = false;
+    } else if (clk == Clock::Host && host && host->valid && host->bpm > 0.0) {
+        k = processHost(n, *host, out, maxOut);
+    } else {
+        if (hostDriven) {
+            // The DAW stopped reporting mid-play: carry on on our own clock from the same place in the bar.
+            hostDriven = false;
+            syncCont = false;
+            if (isRunning) barStart = (double)now - (expectedPpq - 4.0 * (double)barIndex) / 4.0 * barSamples();
+        }
+        return processInt(n, out, maxOut);
+    }
+    if (!isRunning) freeBeats += n * bpm / 60.0 / sr;
+    now += n;
+    return k;
+}
+
+int Sequencer::processInt(int n, StepEvent* out, int maxOut)
 {
     auto offsetOf = [&](double t) { return std::max(0, (int)std::ceil(t - (double)now - 1e-9)); };
     int k = 0;
@@ -235,6 +274,8 @@ int Sequencer::process(int n, const HostTime*, StepEvent* out, int maxOut)
         if (!(suppress >> nextStep & 1) && k < maxOut)
             out[k++] = { off, barPat < 0 ? (uint8_t)0 : pattern(barPat).steps[(size_t)nextStep], barPat, nextStep };
         suppress = (uint16_t)(suppress & ~(1u << nextStep));
+        lastBar = barIndex;
+        lastStep = nextStep;
         ++nextStep;
     }
     if (!isRunning) freeBeats += n * bpm / 60.0 / sr;
@@ -242,9 +283,93 @@ int Sequencer::process(int n, const HostTime*, StepEvent* out, int maxOut)
     return k;
 }
 
+int Sequencer::processHost(int n, const HostTime& h, StepEvent* out, int maxOut)
+{
+    hostDriven = true;
+    const double pps = h.bpm / 60.0 / sr;
+    hostPpq = h.ppq + n * pps;
+    if (!h.playing || hold) {
+        // The DAW is stopped, or STEP WRITE holds the sequencer.
+        if (isRunning) halt();
+        syncCont = false;
+        return 0;
+    }
+    isRunning = true;
+    if (h.looping && h.loopEnd > h.loopStart && h.ppq < h.loopEnd && h.ppq + n * pps > h.loopEnd) {
+        const int wrapAt = std::clamp((int)std::ceil((h.loopEnd - h.ppq) / pps - 1e-6), 0, n);
+        const int a = syncSegment(wrapAt, h.ppq, pps, out, maxOut);
+        syncCont = false;                         // the wrap is a jump
+        const int b = syncSegment(n - wrapAt, h.loopStart, pps, out + a, maxOut - a);
+        for (int i = a; i < a + b; ++i) out[i].offset += wrapAt;
+        hostPpq = h.loopStart + (n - wrapAt) * pps;
+        return a + b;
+    }
+    return syncSegment(n, h.ppq, pps, out, maxOut);
+}
+
+void Sequencer::hostBar(long long b)
+{
+    barIndex = b;
+    nextStep = 0;
+    suppress = 0;
+    if (targetPend) {
+        playing = pendPlay;
+        hold = pendHold;
+        targetPend = false;
+        if (hold) isRunning = false;
+    }
+    barIsSong = playing == Play::Song;
+    if (!barIsSong) { barPat = sel; return; }
+    // Song: DAW bar b is measure b, wrapped at the D.C.; with no D.C., bars past measure 128 are silent.
+    const int dc = mem.songs[(size_t)songSel].dc;
+    const long long m = dc >= 0 ? b % (dc + 1) : b;
+    if (m >= kMeasures) { barPat = -1; return; }
+    songPos[(size_t)songSel] = (int)m;
+    barPat = measurePattern((int)m);
+}
+
+int Sequencer::syncSegment(int n, double p0, double pps, StepEvent* out, int maxOut)
+{
+    if (n <= 0) return 0;
+    const bool cont = syncCont && std::fabs(p0 - expectedPpq) < 0.5 * 4.0 / barLength();
+    if (!cont) {
+        hostBar(std::max(0LL, (long long)std::floor(p0 / 4.0 + 1e-9)));
+        nextStep = std::max(0, (int)std::floor((p0 - 4.0 * (double)barIndex) / (4.0 / barLength()) + 1e-9));
+    }
+    auto offsetOf = [&](double ppq) { return (int)std::ceil((ppq - p0) / pps - 1e-6); };
+    int k = 0;
+    while (isRunning) {
+        const int len = barLength();
+        if (nextStep >= len) {
+            const int off = offsetOf(4.0 * (double)(barIndex + 1));
+            if (off >= n) break;
+            hostBar(barIndex + 1);
+            continue;
+        }
+        int off = offsetOf(4.0 * (double)barIndex + nextStep * 4.0 / len);
+        if (off < 0) {
+            if (!cont) { ++nextStep; continue; } // started mid-step: that step is not played
+            off = 0;                             // continuing: a step the host's position skipped plays now
+        }
+        if (off >= n) break;
+        const bool repeat = barIndex == lastBar && nextStep == lastStep;
+        if (!repeat && !(suppress >> nextStep & 1) && k < maxOut)
+            out[k++] = { off, barPat < 0 ? (uint8_t)0 : pattern(barPat).steps[(size_t)nextStep], barPat, nextStep };
+        suppress = (uint16_t)(suppress & ~(1u << nextStep));
+        lastBar = barIndex;
+        lastStep = nextStep;
+        ++nextStep;
+    }
+    expectedPpq = p0 + n * pps;
+    syncCont = true;
+    return k;
+}
+
 double Sequencer::stepPosition() const
 {
-    return isRunning ? ((double)now - barStart) / barSamples() * barLength() : 0.0;
+    if (!isRunning) return 0.0;
+    if (hostDriven) return (expectedPpq - 4.0 * (double)barIndex) / 4.0 * barLength();
+    return ((double)now - barStart) / barSamples() * barLength();
 }
 
 void Sequencer::suppressNext(int step)
@@ -254,13 +379,15 @@ void Sequencer::suppressNext(int step)
 
 double Sequencer::beatPhase() const
 {
-    const double q = isRunning ? ((double)now - barStart) / (barSamples() / 4.0) : freeBeats;
+    const double q = hostDriven ? hostPpq : isRunning ? ((double)now - barStart) / (barSamples() / 4.0) : freeBeats;
     return q - std::floor(q);
 }
 
 bool Sequencer::barFirstBeat() const
 {
-    return isRunning && (double)now - barStart < barSamples() / 4.0;
+    if (!isRunning) return false;
+    if (hostDriven) return expectedPpq - 4.0 * (double)barIndex < 1.0;
+    return (double)now - barStart < barSamples() / 4.0;
 }
 
 } // namespace defbox

@@ -327,3 +327,292 @@ TEST(sq_int_suppress_next)
     for (const auto& e : v) if (e.step == 4) { ++fours; CHECK(e.at == 96000 + 24000, "step 4 only in bar 2"); }
     CHECK(fours == 1, std::to_string(fours));
 }
+
+// ---------------------------------------------------------------- Task 3: HOST and OFF clocks, the clock switch
+// Ported from Def Box 55's sync tests, on the new API, plus songs, mixed lengths and the clock switch.
+namespace {
+constexpr double kSr = 48000.0;
+double ppqPerSample(double bpm) { return bpm / 60.0 / kSr; }
+HostTime hostAt(double ppq, double bpm = 120, bool playing = true) { return { true, playing, ppq, bpm, false, 0.0, 0.0 }; }
+
+// The DAW plays from ppq0 at a steady tempo; each block is told its own start position.
+std::vector<Ev> runHost(Sequencer& s, long long& now, double ppq0, double bpm, long long samples, int block = 512)
+{
+    std::vector<Ev> v;
+    StepEvent buf[64];
+    const double pps = ppqPerSample(bpm);
+    for (long long done = 0; done < samples;) {
+        const int n = (int)std::min<long long>(block, samples - done);
+        const HostTime h = hostAt(ppq0 + done * pps, bpm);
+        const int k = s.process(n, &h, buf, 64);
+        for (int i = 0; i < k; ++i) v.push_back({ now + buf[i].offset, buf[i].hits, buf[i].pattern, buf[i].step });
+        now += n;
+        done += n;
+    }
+    return v;
+}
+
+Sequencer hostSeq(int pattern = 0, int len = 16)
+{
+    Sequencer s;
+    s.setSampleRate(kSr);
+    s.setTempo(120);
+    fill(s, pattern, HBD, len);
+    s.selectPattern(pattern);
+    return s;                                 // Clock::Host is the default
+}
+
+long long boundariesBefore(double ppqEnd) { return (long long)std::ceil(ppqEnd * 4.0 - 1e-9); } // 16ths in [0, ppqEnd)
+} // namespace
+
+TEST(sq_host_default_clock) { CHECK(Sequencer().clock() == Clock::Host, "HOST is the default, as in Def Box 55"); }
+
+TEST(sq_host_16th_boundaries)
+{
+    auto s = hostSeq();
+    long long now = 0;
+    const auto v = runHost(s, now, 0.0, 120, 48000);
+    CHECK(v.size() == 8, "8 sixteenths in one second at 120 BPM: " + std::to_string(v.size()));
+    for (size_t i = 0; i < v.size(); ++i) CHECK(v[i].at == (long long)i * 6000 && v[i].step == (int)i, std::to_string(i));
+    CHECK(s.running(), "running while the DAW plays");
+}
+
+TEST(sq_host_triplets_12step)
+{
+    auto s = hostSeq(1, 12);
+    long long now = 0;
+    const auto v = runHost(s, now, 0.0, 120, 56000);
+    CHECK(v.size() == 7, std::to_string(v.size()));
+    for (size_t i = 0; i < v.size(); ++i) CHECK(v[i].at == (long long)i * 8000, "triplet " + std::to_string(i));
+}
+
+TEST(sq_host_mid_step_start)
+{
+    auto s = hostSeq();
+    long long now = 0;
+    const auto v = runHost(s, now, 1.1, 120, 12000);
+    CHECK(v.size() == 2, std::to_string(v.size()));
+    if (v.size() == 2) {
+        CHECK(v[0].at == 3600 && v[0].step == 5, "the first step waits for ppq 1.25: " + std::to_string(v[0].at));
+        CHECK(v[1].at == 9600 && v[1].step == 6, "the next one a 16th later");
+    }
+}
+
+TEST(sq_host_loop_jump_back)
+{
+    auto s = hostSeq();
+    long long now = 0;
+    const auto first = runHost(s, now, 0.0, 120, 48000);   // ppq 0 .. 2
+    const long long at = now;
+    const auto second = runHost(s, now, 1.0, 120, 24000);  // the DAW loops back to ppq 1
+    CHECK(!second.empty() && second[0].at == at && second[0].step == 4, "the step at the loop point fires");
+    for (auto* r : { &first, &second })
+        for (size_t i = 1; i < r->size(); ++i) CHECK((*r)[i].at - (*r)[i - 1].at >= 6000, "no burst");
+}
+
+TEST(sq_host_tempo_change)
+{
+    auto s = hostSeq();
+    long long now = 0;
+    const auto a = runHost(s, now, 0.0, 120, 9000);
+    CHECK(a.size() == 2 && a[1].at == 6000, "two steps at 120 BPM");
+    const auto b = runHost(s, now, 9000 * ppqPerSample(120), 240, 6000);  // from ppq 0.375
+    CHECK(!b.empty() && b[0].at == 9000 + 1500, "the next step on ppq 0.5 at the new tempo");
+    for (size_t i = 1; i < b.size(); ++i) CHECK(b[i].at - b[i - 1].at == 3000, "16ths at 240 BPM");
+}
+
+TEST(sq_host_block_invariance)
+{
+    std::vector<std::vector<Ev>> runs;
+    for (int block : { 1, 64, 1023 }) {
+        auto s = hostSeq();
+        fill(s, 1, HSD, 12);
+        s.setMeasure(0, 0, 0); s.setMeasure(0, 1, 1); s.setDc(0, 1);
+        s.setTarget(Play::Song, false);
+        long long now = 0;
+        runs.push_back(runHost(s, now, 0.37, 133, 200000, block));
+    }
+    CHECK(runs[0].size() > 30 && sameEvents(runs[0], runs[1]) && sameEvents(runs[0], runs[2]), "same steps for every block size");
+}
+
+TEST(sq_host_jitter_no_double_or_drop)
+{
+    // Hosts don't always report a position that advanced by exactly n x ppqPerSample: every step still fires once.
+    auto s = hostSeq();
+    const double pps = ppqPerSample(120);
+    StepEvent buf[64];
+    long long fired = 0, lastAt = -100000, minGap = 1LL << 40, sample = 0;
+    uint32_t r = 1;
+    for (int b = 0; b < 2800; ++b) {
+        r = r * 1664525u + 1013904223u;
+        const double jitter = ((double)(r >> 8) / 16777216.0 - 0.5) * pps;    // +-0.5 sample
+        const HostTime h = hostAt(std::max(0.0, sample * pps + jitter));
+        const int k = s.process(512, &h, buf, 64);
+        for (int i = 0; i < k; ++i) { minGap = std::min(minGap, sample + buf[i].offset - lastAt); lastAt = sample + buf[i].offset; }
+        fired += k;
+        sample += 512;
+    }
+    CHECK(fired == boundariesBefore(sample * pps), "every step once: " + std::to_string(fired) + " vs " + std::to_string(boundariesBefore(sample * pps)));
+    CHECK(minGap > 5000, "no double trigger: " + std::to_string(minGap));
+}
+
+TEST(sq_host_tempo_jump_midblock)
+{
+    // The real tempo flips between 90 and 180 BPM halfway through every block; the host reports the exact position
+    // at each block start but only the tempo it had there.
+    auto s = hostSeq();
+    StepEvent buf[64];
+    double ppq = 0.0, toldEnd = 0.0;
+    long long fired = 0, lastAt = -100000, minGap = 1LL << 40, sample = 0;
+    for (int b = 0; b < 2000; ++b) {
+        const double bpmStart = (b % 2) ? 180.0 : 90.0, bpmMid = (b % 2) ? 90.0 : 180.0;
+        const HostTime h = hostAt(ppq, bpmStart);
+        const int k = s.process(512, &h, buf, 64);
+        for (int i = 0; i < k; ++i) { minGap = std::min(minGap, sample + buf[i].offset - lastAt); lastAt = sample + buf[i].offset; }
+        fired += k;
+        toldEnd = ppq + 512 * ppqPerSample(bpmStart);
+        ppq += 256 * ppqPerSample(bpmStart) + 256 * ppqPerSample(bpmMid);
+        sample += 512;
+    }
+    CHECK(fired == boundariesBefore(toldEnd), "every step once: " + std::to_string(fired) + " vs " + std::to_string(boundariesBefore(toldEnd)));
+    CHECK(minGap > 1500, "no double trigger: " + std::to_string(minGap));
+}
+
+TEST(sq_host_stuck_position)
+{
+    auto s = hostSeq();
+    StepEvent buf[64];
+    int fired = 0;
+    const HostTime h = hostAt(0.25);
+    for (int b = 0; b < 100; ++b) fired += s.process(512, &h, buf, 64);
+    CHECK(fired == 1, "the step fires once, not every block: " + std::to_string(fired));
+}
+
+TEST(sq_host_loop_wrap_inside_block)
+{
+    // A 2-beat loop [0, 2) at 120 BPM is 48000 samples; 700-sample blocks put the wrap inside a block.
+    auto s = hostSeq();
+    const double pps = ppqPerSample(120);
+    StepEvent buf[64];
+    std::vector<long long> at;
+    for (long long sample = 0; sample < 48000 * 3; sample += 700) {
+        const HostTime h { true, true, std::fmod(sample * pps, 2.0), 120.0, true, 0.0, 2.0 };
+        const int k = s.process(700, &h, buf, 64);
+        for (int i = 0; i < k; ++i) if (sample + buf[i].offset < 48000 * 3) at.push_back(sample + buf[i].offset);
+    }
+    CHECK(at.size() == 24, "8 steps per pass, 3 passes: " + std::to_string(at.size()));
+    for (size_t i = 0; i < at.size(); ++i) CHECK(std::llabs(at[i] - (long long)i * 6000) <= 1, "step " + std::to_string(i) + " on time");
+}
+
+TEST(sq_host_song_bars_absolute)
+{
+    auto s = hostSeq();
+    for (int p : { 2, 3, 4 }) fill(s, p, HBD);
+    s.setMeasure(0, 0, 2); s.setMeasure(0, 1, 3); s.setMeasure(0, 2, 4); s.setDc(0, 2);
+    s.setSongPosition(1);                     // not used under HOST
+    s.setTarget(Play::Song, false);
+    long long now = 0;
+    const auto v = runHost(s, now, 20.0, 120, 2 * 96000);  // bar 5, then bar 6
+    CHECK(v.size() >= 17 && v[0].at == 0 && v[0].pattern == 4 && v[16].pattern == 2,
+          "bar 5 plays measure 5 mod 3 = 3 (pattern 4), bar 6 measure 1 (pattern 2)");
+}
+
+TEST(sq_host_song_past_128_silent)
+{
+    auto s = hostSeq();
+    for (int m = 0; m < kMeasures; ++m) s.setMeasure(0, m, 0);
+    s.setTarget(Play::Song, false);
+    long long now = 0;
+    const auto v = runHost(s, now, 4.0 * 127, 120, 2 * 96000);
+    for (const auto& e : v) CHECK(e.at < 96000 ? e.hits == HBD : e.hits == 0, "measure 128 plays; bars after it are silent");
+}
+
+TEST(sq_host_mixed_lengths_on_bars)
+{
+    auto s = hostSeq(1, 12);
+    fill(s, 0, HBD);
+    s.setMeasure(0, 0, 1); s.setMeasure(0, 1, 0); s.setDc(0, 1);
+    s.setTarget(Play::Song, false);
+    long long now = 0;
+    const auto v = runHost(s, now, 0.0, 120, 4 * 96000);
+    std::vector<long long> bars;
+    for (const auto& e : v) if (e.step == 0) bars.push_back(e.at);
+    CHECK((bars == std::vector<long long>{ 0, 96000, 192000, 288000 }), "every bar starts on the DAW's bar line");
+}
+
+TEST(sq_host_start_stop_ignored)
+{
+    auto s = hostSeq();
+    long long now = 0;
+    runHost(s, now, 0.0, 120, 10000);
+    s.stop();
+    CHECK(!runHost(s, now, 10000 * ppqPerSample(120), 120, 20000).empty(), "stop() doesn't stop the DAW's playback");
+    auto t = hostSeq();
+    StepEvent buf[64];
+    const HostTime stopped = hostAt(0.0, 120, false);
+    t.process(512, &stopped, buf, 64);
+    t.start();
+    CHECK(t.process(48000, &stopped, buf, 64) == 0 && !t.running(), "start() doesn't start a stopped DAW");
+}
+
+TEST(sq_host_invalid_midplay)
+{
+    auto s = hostSeq();
+    const double pps = ppqPerSample(120);
+    StepEvent buf[64];
+    std::vector<Ev> v;
+    long long sample = 0;
+    for (int b = 0; b < 63; ++b) {
+        HostTime h = hostAt(sample * pps);
+        h.valid = b < 20 || b >= 23;              // three blocks without a valid position
+        const int k = s.process(512, &h, buf, 64);
+        for (int i = 0; i < k; ++i) v.push_back({ sample + buf[i].offset, buf[i].hits, buf[i].pattern, buf[i].step });
+        sample += 512;
+    }
+    CHECK((long long)v.size() == boundariesBefore(sample * pps), "every step once: " + std::to_string(v.size()));
+    for (size_t i = 0; i < v.size(); ++i) CHECK(v[i].step == (int)(i % 16), "in order");
+    for (size_t i = 1; i < v.size(); ++i) CHECK(v[i].at - v[i - 1].at > 5000, "no double");
+}
+
+TEST(sq_host_hold_silent)
+{
+    auto s = hostSeq();
+    s.setTarget(Play::Pattern, true);
+    long long now = 0;
+    CHECK(runHost(s, now, 0.0, 120, 96000).empty(), "STEP WRITE stays silent while the DAW plays");
+}
+
+TEST(sq_off_never_runs)
+{
+    auto s = hostSeq();
+    s.setClock(Clock::Off);
+    s.start();
+    long long now = 0;
+    CHECK(run(s, now, 48000).empty() && runHost(s, now, 0.0, 120, 48000).empty() && !s.running(), "OFF never runs");
+}
+
+TEST(sq_clock_switch_every_order)
+{
+    const Clock clocks[] = { Clock::Int, Clock::Host, Clock::Off };
+    for (Clock a : clocks)
+        for (Clock b : clocks) {
+            if (a == b) continue;
+            const std::string name = std::to_string((int)a) + "->" + std::to_string((int)b);
+            auto s = hostSeq();
+            s.setClock(a);
+            s.start();
+            long long now = 0;
+            auto v = runHost(s, now, 0.0, 120, 31000);  // ppq 0 .. 1.2917, on the same timeline as the samples
+            const size_t before = v.size();
+            s.setClock(b);
+            CHECK(!s.running(), name + ": switching stops playback at once");
+            const auto after = runHost(s, now, 31000 * ppqPerSample(120), 120, 30000);
+            if (b == Clock::Host)
+                CHECK(!after.empty() && after[0].at == 36000 && after[0].step == 6, name + ": HOST picks up the DAW's next step");
+            else
+                CHECK(after.empty(), name + ": INT waits for START; OFF stays silent");
+            v.insert(v.end(), after.begin(), after.end());
+            for (size_t i = 1; i < v.size(); ++i) CHECK(v[i].at - v[i - 1].at >= 6000, name + ": no step repeated");
+            CHECK(a == Clock::Off || before == 6, name + ": steps 0-5 played before the switch");
+        }
+}

@@ -51,7 +51,9 @@ public:
 
     // Playback. Every pattern fills one bar of four quarter notes: 16 steps in 16ths, 12 in eighth-note triplets.
     void setSampleRate(double sr);               // the host rate; default 48000
-    void setClock(Clock c) { clk = c; }
+    // Any time. Playing: playback on the old clock stops at once; HOST then follows the DAW if it plays, INT waits
+    // for start(), OFF stays silent. HOST without a valid host (nullptr, as in the standalone app) behaves as INT.
+    void setClock(Clock c);
     Clock clock() const { return clk; }
     void setTempo(double bpm);                   // 45..300; while running the next step moves to the new period
     // hold: never runs (STEP WRITE). Stopped: applies now. Running: at the next bar line.
@@ -66,8 +68,8 @@ public:
     int selectedSong() const { return songSel; }
     void setSongPosition(int m);                 // 0..127, per song; stopped only
     int songPosition() const { return songPos[(size_t)songSel]; } // while running: the measure playing
-    void start();                                // ignored when holding
-    void stop();                                 // the song position stays on the measure that was playing
+    void start();                                // ignored when holding, under OFF, or while the DAW drives it
+    void stop();                                 // ignored while the DAW drives it; the song position stays
     bool running() const { return isRunning; }
     // Fires the steps in [0, n) at sample offsets. host may be nullptr. Returns the number written to out.
     int process(int n, const HostTime* host, StepEvent* out, int maxOut);
@@ -83,6 +85,11 @@ private:
     int measurePattern(int m) const;             // -1 for a measure never written
     void beginBar();                             // barPat from the selection or the song position
     void endBar();                               // the bar just ended at barStart + barSamples()
+    void halt();                                 // stop, and forget where the DAW was
+    int processInt(int n, StepEvent* out, int maxOut);
+    int processHost(int n, const HostTime& h, StepEvent* out, int maxOut);
+    int syncSegment(int n, double ppqStart, double pps, StepEvent* out, int maxOut);
+    void hostBar(long long b);                   // enter bar b under HOST: pending changes, then barPat
 
     Memory mem;
     double sr = 48000.0, bpm = 120.0;
@@ -97,6 +104,12 @@ private:
     int barPat = 0, nextStep = 0;
     uint16_t suppress = 0;
     double freeBeats = 0.0;                      // quarter notes counted while stopped
+    // HOST: bars are counted from song position 0. As in Def Box 55, while playback continues (position within half
+    // a step of where the last block ended) it carries on from the next unplayed step; otherwise it re-derives.
+    long long barIndex = 0, lastBar = -1;        // lastBar/lastStep: the last step fired, never fired twice in a row
+    int lastStep = -1;
+    bool hostDriven = false, syncCont = false;   // hostDriven: the last block had a valid host under HOST
+    double expectedPpq = 0.0, hostPpq = 0.0;     // where the last block ended
 };
 
 } // namespace defbox
