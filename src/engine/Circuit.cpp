@@ -466,6 +466,7 @@ void Circuit::buildSparse()
     }
     stampBase.assign(resetOff.size(), 0.0);
     sparseOk = true;
+    kernel = findKernel(planSignature());
     stampH = h;
     stampBe = false;
     buildStampBase();
@@ -474,6 +475,11 @@ void Circuit::buildSparse()
 bool Circuit::sparseSolve()
 {
     ++nFact;
+    if (kernel && useKernel) {                  // the same elimination, as generated straight-line code
+        if (!kernel->factor(lu.data(), pinv.data())) return false;
+        kernel->subst(lu.data(), pinv.data(), b.data(), xn.data());
+        return true;
+    }
     for (int k = 0; k < m; ++k) {
         const double p = lu[pivOff[k]];
         const int u0 = uBegin[k], nu = uBegin[k + 1] - u0;
@@ -613,6 +619,58 @@ void Circuit::buildStampBase()
         if (ix[2] >= 0) stampBase[(size_t)ix[2]] -= g;
         if (ix[3] >= 0) stampBase[(size_t)ix[3]] -= g;
     }
+}
+
+uint64_t Circuit::planSignature() const
+{
+    uint64_t h = 1469598103934665603ull;       // FNV-1a over every array the elimination reads
+    auto mix = [&](long long v) { for (int k = 0; k < 8; ++k) { h ^= (uint64_t)((v >> (8 * k)) & 0xff); h *= 1099511628211ull; } };
+    mix(m);
+    for (const auto* vec : { &rowOf, &col, &pivOff, &uBegin, &uCol, &uOff, &lBegin, &lUpd }) {
+        mix((long long)vec->size());
+        for (int v2 : *vec) mix(v2);
+    }
+    for (const auto& L : lEnt) { mix(L.i); mix(L.off); mix(L.uBegin); }
+    return h;
+}
+
+std::string Circuit::kernelSource(const std::string& id) const
+{
+    // Exactly sparseSolve()'s generic arithmetic, in the same order, unrolled with fixed positions.
+    std::string s = "bool factor_" + id + "(double* lu, double* pinv)\n{\n";
+    auto num = [](long long v) { return std::to_string(v); };
+    for (int k = 0; k < m; ++k) {
+        const int u0 = uBegin[k], nu = uBegin[k + 1] - u0;
+        s += "    { // pivot " + num(k) + "\n        const double p = lu[" + num(pivOff[k]) + "];\n        double big = 0;\n";
+        for (int t = 0; t < nu; ++t) s += "        big = std::max(big, std::fabs(lu[" + num(uOff[u0 + t]) + "]));\n";
+        s += "        if (!(std::fabs(p) >= 1e-12 * big) || p == 0) return false;\n";
+        s += "        const double inv = 1.0 / p;\n        pinv[" + num(k) + "] = inv;\n";
+        for (int e = lBegin[k]; e < lBegin[k + 1]; ++e) {
+            const auto& L = lEnt[e];
+            s += "        { const double f = lu[" + num(L.off) + "] * inv; lu[" + num(L.off) + "] = f; if (f != 0) {";
+            for (int t = 0; t < nu; ++t) s += " lu[" + num(lUpd[L.uBegin + t]) + "] -= f * lu[" + num(uOff[u0 + t]) + "];";
+            s += " } }\n";
+        }
+        s += "    }\n";
+    }
+    s += "    return true;\n}\n\n";
+    s += "void subst_" + id + "(const double* lu, const double* pinv, const double* b, double* xn)\n{\n";
+    s += "    double y[" + num(std::max(m, 1)) + "];\n";
+    for (int k = 0; k < m; ++k) s += "    y[" + num(k) + "] = b[" + num(rowOf[k]) + "];\n";
+    for (int k = 0; k < m; ++k) {
+        if (lBegin[k] == lBegin[k + 1]) continue;
+        s += "    { const double yk = y[" + num(k) + "]; if (yk != 0) {";
+        for (int e = lBegin[k]; e < lBegin[k + 1]; ++e) s += " y[" + num(lEnt[e].i) + "] -= lu[" + num(lEnt[e].off) + "] * yk;";
+        s += " } }\n";
+    }
+    for (int k = m - 1; k >= 0; --k) {
+        s += "    { double sum = y[" + num(k) + "];";
+        for (int t = uBegin[k]; t < uBegin[k + 1]; ++t) s += " sum -= lu[" + num(uOff[t]) + "] * y[" + num(uCol[t]) + "];";
+        s += " y[" + num(k) + "] = sum * pinv[" + num(k) + "]; }\n";
+    }
+    for (int k = 0; k < m; ++k) s += "    xn[" + num(col[k]) + "] = y[" + num(k) + "];\n";
+    s += "}\n\n";
+    return s;
 }
 
 bool Circuit::checkAssembly() const

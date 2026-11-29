@@ -662,6 +662,59 @@ TEST(test_stamp_base_matches_full_assembly)
     CHECK(src.circuit().checkAssembly(), "sources (gate edges change the step size): fast assembly matches");
 }
 
+// Each netlist's factorisation runs as code generated at build time (tools/gen_kernels.cpp), and gives exactly what
+// the generic planned elimination gives.
+TEST(test_generated_kernels_used)
+{
+    SourcesBlock src;
+    src.prepare();
+    CHECK(src.circuit().generated(), "sources: generated kernel");
+    for (const char* name : { "bd", "sdcp", "metals" }) {
+        VoiceBlock b;
+        b.prepare(name);
+        CHECK(b.circuit().generated(), std::string(name) + ": generated kernel");
+    }
+}
+
+TEST(test_generated_kernels_match_generic)
+{
+    struct V { const char* circuit; const char* line; };
+    for (const V x : { V { "bd", "BD" }, V { "sdcp", "SD" }, V { "sdcp", "CP" }, V { "metals", "OH" }, V { "metals", "CH" } }) {
+        SourcesBlock src;
+        src.prepare();
+        VoiceBlock a, b;
+        a.prepare(x.circuit);
+        b.prepare(x.circuit);
+        b.setGenerated(false);
+        CHECK(a.circuit().generated() && !b.circuit().generated(), "one of each");
+        const int every = (int)(0.25 * kSimRate), n = (int)(0.6 * kSimRate);
+        bool same = true;
+        for (int i = 0; i < n; ++i) {
+            if (i % every == 0) { a.fire(a.line(x.line)); b.fire(b.line(x.line)); }
+            src.step();
+            const double ya = a.step(src), yb = b.step(src);
+            same = same && ya == yb && a.out2() == b.out2();
+        }
+        CHECK(same, std::string(x.circuit) + " " + x.line + ": generated and generic kernels give identical samples");
+        CHECK(a.circuit().iterations() == b.circuit().iterations(), "and the same Newton iterations");
+    }
+    SourcesBlock s1, s2;
+    s1.prepare();
+    s2.prepare();
+    s2.setGenerated(false);
+    bool same = true;
+    for (int i = 0; i < (int)(0.2 * kSimRate); ++i) { s1.step(); s2.step(); same = same && s1.hat() == s2.hat(); }
+    CHECK(same, "sources: generated and generic kernels give identical samples");
+}
+
+TEST(test_generated_kernel_survives_value_override)
+{
+    std::string err;
+    VoiceBlock c;
+    CHECK(c.prepare("sdcp", { { "R55", 36e3 } }, &err), "prepare with R55 changed: " + err);
+    CHECK(c.circuit().generated(), "a value override keeps the generated kernel (the structure is the same)");
+}
+
 TEST(test_factorisations_counted)
 {
     SourcesBlock src;

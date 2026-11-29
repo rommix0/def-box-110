@@ -39,6 +39,7 @@ public:
     double noiseLevel() const { return level; }    // Q18 now, volts
     const Circuit& circuit() const { return c; }
     void setReference(bool r) { c.setReference(r); }
+    void setGenerated(bool on) { c.setGenerated(on); } // tests
     // Paused: the register keeps clocking (edge() as ever) but the circuit isn't solved; hat() and cym() hold.
     // The engine pauses it while the metals block, its only listener, sleeps.
     void setPaused(bool p) { paused = p; }
@@ -74,6 +75,7 @@ public:
     double out2() const { return i2; }       // v(out2) this sample (0 without one)
     const Circuit& circuit() const { return c; }
     void setReference(bool r) { c.setReference(r); reference = r; }
+    void setGenerated(bool on) { c.setGenerated(on); } // tests
     bool sleeping() const { return asleep; }
 
 private:

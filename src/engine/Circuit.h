@@ -1,4 +1,6 @@
 #pragma once
+#include "Kernels.h"
+#include <cstdint>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -59,6 +61,13 @@ public:
     void setReference(bool r) { reference = r; }
     // Tests: the fast (sparse) assembly equals the full one on every planned entry, at the current state.
     bool checkAssembly() const;
+    // The planned elimination runs as build-time generated code (Kernels.h) when one matches this plan.
+    bool generated() const { return sparseOk && kernel != nullptr && useKernel; }
+    void setGenerated(bool on) { useKernel = on; } // tests: false runs the generic planned elimination
+    bool hasPlan() const { return sparseOk; }
+    uint64_t planSignature() const;            // a hash of the planned elimination's structure
+    // C++ source of factor_<id>() and subst_<id>() for this plan (tools/gen_kernels.cpp).
+    std::string kernelSource(const std::string& id) const;
     const std::string& nodeName(int n) const { return nodeNames[n]; }
 
 private:
@@ -120,6 +129,8 @@ private:
     // The planned entries' constant part for transient steps: resetVal (g0) plus every capacitor's conductance at
     // the current step size and rule. Rebuilt only when those change. capIdx: per capacitor, the planned-entry
     // index of (a,a), (b,b), (a,b), (b,a), or -1 where a terminal is ground.
+    const Kernel* kernel = nullptr;
+    bool useKernel = true;
     std::vector<double> stampBase, lu;
     std::vector<int> idxOfOff;
     std::vector<int> capIdx;
