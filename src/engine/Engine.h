@@ -3,8 +3,11 @@
 #include "Output.h"
 #include "Resampler.h"
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <semaphore>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -49,6 +52,11 @@ public:
 
     static constexpr int kChunk = 512;         // host samples the paths render at a time
 
+    // The snare path runs on a worker thread (on by default); off runs everything on the calling thread. Either
+    // way the output is identical.
+    void setParallel(bool on) { parallel = on; }
+    void setWorkerStalled(bool s) { if (lane) lane->stalled = s; } // tests: the worker never takes a job
+
 private:
     struct Pending { int offset; uint8_t mask; };
     // The snare/clap circuit with its own copy of the noise clock (its only input), its triggers and its two
@@ -66,8 +74,24 @@ private:
         void render(const Pending* q, int nq, int c0, int len, int nBlock);
     };
     void renderMain(int c0, int len, int nBlock); // BD and the metals with their sources, into bdv and met
+    // A worker thread for the snare path (heap-held, so the engine can move). Job states: 0 idle, 1 posted, 2 taken
+    // (by the worker or, when it is late, by the audio thread), 3 done. The worker sleeps on the semaphore.
+    struct Lane {
+        explicit Lane(SnarePath* p);
+        ~Lane();                               // stops and joins the worker
+        void run();
+        SnarePath* path;
+        const Pending* q = nullptr;
+        int nq = 0, c0 = 0, len = 0, nBlock = 0;
+        std::atomic<int> state { 0 };
+        std::atomic<bool> stop { false }, stalled { false };
+        std::counting_semaphore<1 << 30> go { 0 }; // counting: a wake-up left by a stolen job is harmless
+        std::thread th;                        // last: starts once everything above exists
+    };
+    bool parallel = true;
     std::unique_ptr<SnarePath> snare;
     std::array<float, kChunk> bdv {}, met {};
+    std::unique_ptr<Lane> lane;                // after snare: destroyed (joined) before it
     std::array<Pending, kQueue> queue {};
     int queued = 0;
     bool ready = false;                        // the last prepare() succeeded

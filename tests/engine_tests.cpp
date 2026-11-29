@@ -731,7 +731,8 @@ uint64_t engineHash(int block, bool parallel = true, bool stalled = false)
     std::string err;
     CHECK(e->prepare(48000, {}, &err), "prepare: " + err);
     e->setControls(0.5f, 0.7f, 0.8f);
-    (void)parallel; (void)stalled;
+    e->setParallel(parallel);
+    e->setWorkerStalled(stalled);
     // BD and CP on their own outputs, the rest in main: both kinds of output are covered.
     const int n = 2 * 48000;
     std::vector<float> m(block), bdOwn(block), cpOwn(block), allMain, allBd, allCp;
@@ -768,6 +769,67 @@ TEST(test_engine_golden_blocks)
         std::printf("     block %d: 0x%016llx\n", block, (unsigned long long)h);
         CHECK(h == kGoldenBusy, "block " + std::to_string(block) + ": the pinned exact output");
     }
+}
+
+// The snare path on its worker thread: exactly the same output, at every block size; with the worker stalled the
+// audio thread takes every job itself; single-threaded as well.
+TEST(test_parallel_matches_golden)
+{
+    for (int block : { 1, 64, 512, 1023, 2048 }) {
+        CHECK(engineHash(block, true) == kGoldenBusy, "parallel, block " + std::to_string(block) + ": the pinned exact output");
+        CHECK(engineHash(block, false) == kGoldenBusy, "single thread, block " + std::to_string(block) + ": the pinned exact output");
+    }
+}
+
+TEST(test_parallel_worker_stalled)
+{
+    for (int block : { 64, 512 }) CHECK(engineHash(block, true, true) == kGoldenBusy, "worker stalled: the audio thread steals every job");
+}
+
+TEST(test_parallel_reprepare_and_destroy)
+{
+    auto render = [](Engine& e, int blocks) {
+        std::vector<float> m(512), all;
+        for (int b = 0; b < blocks; ++b) {
+            if (b % 20 == 0) e.trigger(0x7F, 100);
+            e.process(m.data(), nullptr, 512);
+            all.insert(all.end(), m.begin(), m.end());
+        }
+        return all;
+    };
+    auto a = std::make_unique<Engine>();
+    CHECK(a->prepare(48000), "prepare 48k");
+    render(*a, 50);
+    CHECK(a->prepare(96000), "prepare again at 96k while the worker exists");
+    const auto ra = render(*a, 50);
+    auto b = std::make_unique<Engine>();
+    CHECK(b->prepare(96000), "fresh 96k");
+    CHECK(ra == render(*b, 50), "re-prepared engine renders exactly like a fresh one");
+    a.reset();
+    b.reset();                                  // destroyed with idle workers: no hang
+}
+
+TEST(test_parallel_engine_moved)
+{
+    auto make = [] { Engine e; e.prepare(48000); return e; };
+    Engine moved = make();
+    auto e = std::make_unique<Engine>(std::move(moved));
+    std::vector<float> m(512);
+    e->trigger(0x7F, 0);
+    float peak = 0;
+    for (int b = 0; b < 40; ++b) { e->process(m.data(), nullptr, 512); for (float x : m) peak = std::max(peak, std::fabs(x)); }
+    CHECK(peak > 0.05f, "a moved engine still renders with its worker");
+}
+
+TEST(test_parallel_no_alloc)
+{
+    auto e = std::make_unique<Engine>();
+    e->prepare(48000);
+    std::vector<float> m(512);
+    e->process(m.data(), nullptr, 512);
+    const long long before = g_news.load();
+    for (int b = 0; b < 100; ++b) { if (b % 10 == 0) e->trigger(0x7F, 7); e->process(m.data(), nullptr, 512); }
+    CHECK(g_news.load() == before, "no allocation in process() with the worker on: " + std::to_string(g_news.load() - before));
 }
 
 TEST(test_factorisations_counted)

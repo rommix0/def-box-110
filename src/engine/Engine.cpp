@@ -1,5 +1,16 @@
 #include "Engine.h"
 #include <algorithm>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <sched.h>
+#endif
+#if defined(_M_X64) || defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 namespace defbox {
 
@@ -23,6 +34,7 @@ bool Engine::prepare(double sr, const Tuning& t, std::string* err)
     lCY = metals.line("CY");
     snare->clap = t.clap;
     for (Resampler* r : { &rsBd, &rsMet, &snare->rsSd, &snare->rsCp }) r->prepare(sr, simSr);
+    if (!lane) lane = std::make_unique<Lane>(snare.get()); // the worker; idle until the first block
     out.prepare(sr);
     queued = accents = 0;
     ready = true;
@@ -48,9 +60,35 @@ void Engine::process(float* main, float* const* own, int n)
     }
     for (int c0 = 0; c0 < n; c0 += kChunk) {
         const int len = std::min(kChunk, n - c0);
-        // Phase 1: the paths render the chunk at the host rate (each path's work and order as before the split).
-        snare->render(queue.data(), queued, c0, len, n);
+        // Phase 1: the paths render the chunk at the host rate (each path's work and order as before the split), the
+        // snare path on the worker while this thread renders the rest.
+        const bool par = parallel && lane;
+        if (par) {
+            lane->q = queue.data();
+            lane->nq = queued;
+            lane->c0 = c0;
+            lane->len = len;
+            lane->nBlock = n;
+            lane->state.store(1, std::memory_order_release);
+            lane->go.release();
+        } else {
+            snare->render(queue.data(), queued, c0, len, n);
+        }
         renderMain(c0, len, n);
+        if (par) {
+            int posted = 1;
+            if (lane->state.compare_exchange_strong(posted, 2, std::memory_order_acq_rel)) {
+                snare->render(queue.data(), queued, c0, len, n); // the worker hasn't started it: do it here
+            } else {
+                for (int spin = 0; lane->state.load(std::memory_order_acquire) != 3; ++spin) {
+#if defined(_M_X64) || defined(__x86_64__)
+                    if (spin < 20000) { _mm_pause(); continue; }
+#endif
+                    std::this_thread::yield();
+                }
+            }
+            lane->state.store(0, std::memory_order_relaxed);
+        }
         // Phase 2: accents and the output stage, per sample.
         for (int j = 0; j < len; ++j) {
             const int i = c0 + j;
@@ -73,6 +111,36 @@ void Engine::process(float* main, float* const* own, int n)
         }
     }
     queued = 0;
+}
+
+Engine::Lane::Lane(SnarePath* p) : path(p), th([this] { run(); }) {}
+
+Engine::Lane::~Lane()
+{
+    stop.store(true, std::memory_order_release);
+    go.release();
+    th.join();
+}
+
+void Engine::Lane::run()
+{
+    // Audio work: ask for a high priority (ignored where the system doesn't allow it).
+#if defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+#else
+    sched_param sp {};
+    sp.sched_priority = sched_get_priority_min(SCHED_FIFO) + 10;
+    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+#endif
+    for (;;) {
+        go.acquire();
+        if (stop.load(std::memory_order_acquire)) return;
+        if (stalled.load(std::memory_order_relaxed)) continue;
+        int posted = 1;
+        if (!state.compare_exchange_strong(posted, 2, std::memory_order_acq_rel)) continue; // taken back already
+        path->render(q, nq, c0, len, nBlock);
+        state.store(3, std::memory_order_release);
+    }
 }
 
 void Engine::SnarePath::render(const Pending* q, int nq, int c0, int len, int nBlock)
