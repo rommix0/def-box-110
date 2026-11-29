@@ -288,6 +288,7 @@ void Circuit::assemble(bool dc, bool sparse)
     // Diodes, linearised at their (limited) junction voltages.
     for (auto& d : dio) {
         const double nvt = d.n * kVt, e = safeExp(d.vd / nvt);
+        d.e = e;
         const double id = d.is * (e - 1) + kGmin * d.vd, g = d.is * e / nvt + kGmin, ieq = id - g * d.vd;
         if (d.a > 0) { at(d.a - 1, d.a - 1) += g; b[d.a - 1] -= ieq; }
         if (d.k > 0) { at(d.k - 1, d.k - 1) += g; b[d.k - 1] += ieq; }
@@ -297,6 +298,8 @@ void Circuit::assemble(bool dc, bool sparse)
     // sign, and the node Jacobian comes out the same.
     for (auto& q : bjt) {
         const double ef = safeExp(q.vbe / kVt), er = safeExp(q.vbc / kVt);
+        q.ef = ef;
+        q.er = er;
         const double iF = q.is * (ef - 1), iR = q.is * (er - 1);
         const double gF = q.is * ef / kVt, gR = q.is * er / kVt;
         const double ic = iF - iR * (1 + 1 / q.br) - kGmin * q.vbc;
@@ -522,21 +525,21 @@ bool Circuit::solve(bool dc, int maxIter)
         bool limited = false;
         double ierr = 0;                         // largest junction current error of the linearisation just used
         // Current of a junction (saturation current is, slope voltage nvt) at v, minus its linearisation at vl.
-        auto linErr = [](double is, double nvt, double vl, double v2) {
-            const double el = safeExp(vl / nvt);
+        // el: exp(vl / nvt), already computed by the assembly that linearised at vl.
+        auto linErr = [](double is, double nvt, double vl, double el, double v2) {
             return std::fabs(is * (safeExp(v2 / nvt) - el) - is * el / nvt * (v2 - vl));
         };
         for (auto& d : dio) {
             const double vnew = v(d.a) - v(d.k), vl = pnjlim(vnew, d.vd, d.n * kVt, d.vc);
             limited |= vl != vnew;
-            if (!limited && !reference) ierr = std::max(ierr, linErr(d.is, d.n * kVt, d.vd, vnew));
+            if (!limited && !reference) ierr = std::max(ierr, linErr(d.is, d.n * kVt, d.vd, d.e, vnew));
             d.vd = vl;
         }
         for (auto& q : bjt) {
             const double be = q.s * (v(q.b) - v(q.e)), bc = q.s * (v(q.b) - v(q.c));
             const double beL = pnjlim(be, q.vbe, kVt, q.vc), bcL = pnjlim(bc, q.vbc, kVt, q.vc);
             limited |= beL != be || bcL != bc;
-            if (!limited && !reference) ierr = std::max(ierr, linErr(q.is, kVt, q.vbe, be) + 2 * linErr(q.is, kVt, q.vbc, bc));
+            if (!limited && !reference) ierr = std::max(ierr, linErr(q.is, kVt, q.vbe, q.ef, be) + 2 * linErr(q.is, kVt, q.vbc, q.er, bc));
             q.vbe = beL; q.vbc = bcL;
         }
         if (dx < kTol && !limited) return true;
