@@ -19,10 +19,10 @@ def frame(path, size):
     return im.convert("RGBA")
 
 
-def orange_share(im):
+def blue_share(im):  # the keys' sky blue
     b = im.tobytes()  # RGBA
     px = [b[i:i + 4] for i in range(0, len(b), 4)]
-    return sum(1 for r, g, bl, a in px if a > 128 and r > 180 and 80 < g < 150 and bl < 80) / len(px)
+    return sum(1 for r, g, bl, a in px if a > 128 and r < 130 and 110 < g < 200 and bl > 170 and bl - r > 70) / len(px)
 
 
 if not os.path.exists(ico):
@@ -46,11 +46,11 @@ else:
         f16, f256 = frame(ico, 16), frame(ico, 256)
         shrunk = f256.resize((16, 16), Image.LANCZOS)
         diff = sum(ImageStat.Stat(ImageChops.difference(f16, shrunk).convert("L")).mean)
-        share = orange_share(f16)
-        print(f"16 px frame: differs from the shrunk 256 px frame by {diff:.1f}/255, orange share {share:.0%}")
-        # The bold small drawing keeps a solid two-pixel rule at 16 px (over 10% orange); the detailed
-        # one shrinks it to a faint hairline (under 1%).
-        if share < 0.03 or diff < 8:
+        share = blue_share(f16)
+        print(f"16 px frame: differs from the shrunk 256 px frame by {diff:.1f}/255, blue share {share:.0%} (shrunk {blue_share(shrunk):.0%})")
+        # The bold small drawing keeps a solid two-pixel blue rule and solid blue keys at 16 px (14% blue);
+        # the detailed one shrinks the rule to a hairline and blurs the keys (6%).
+        if share < 0.10 or diff < 8:
             problems.append("16 px frame looks like the big drawing shrunk, not icon_small.svg")
         frames = [frame(ico, s) for s in (256, 48, 32, 16)]
         sheet = Image.new("RGBA", (sum(f.size[0] for f in frames) + 20 * 5, 296), (0xf3, 0xf3, 0xf3, 255))

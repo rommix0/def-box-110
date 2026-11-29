@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Def Box 110 app icon, used at 16 and 32 px: the same face as icon.svg, bolder (no grid lines, a thick rule,
-     three keys) so it still reads at 16 px. Drawn 32 units wide: JUCE picks an icon by its shapes' extent. -->
+<!-- Def Box 110 app icon, used at 16 and 32 px: the same face as icon.svg, bolder (no grid lines, a thick blue
+     rule, three keys) so it still reads at 16 px. Drawn 32 units wide: JUCE picks an icon by its shapes' extent. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <rect x="0.5" y="0.5" width="31" height="31" rx="6" fill="#26262a"/>
-  <rect x="3.5" y="4" width="25" height="13.5" rx="1.5" fill="#aab5a0"/>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="6" fill="#c6c7c9"/>
+  <rect x="2.5" y="3" width="27" height="15.5" rx="2" fill="#141415"/>
+  <rect x="4" y="4.5" width="24" height="12.5" rx="1" fill="#bac5bd"/>
   <circle cx="11" cy="10.75" r="3" fill="#1d2420"/>
   <circle cx="21" cy="10.75" r="3" fill="#1d2420"/>
-  <rect x="3.5" y="19.5" width="25" height="3.5" fill="#e8742a"/>
-  <rect x="3.5" y="24.75" width="7" height="4" rx="0.75" fill="#55555c"/>
-  <rect x="12.5" y="24.75" width="7" height="4" rx="0.75" fill="#55555c"/>
-  <rect x="21.5" y="24.75" width="7" height="4" rx="0.75" fill="#55555c"/>
+  <rect x="3.5" y="19.75" width="25" height="3.25" fill="#3d8fc4"/>
+  <rect x="3.5" y="24.75" width="7" height="4" rx="0.75" fill="#3d8fc4"/>
+  <rect x="12.5" y="24.75" width="7" height="4" rx="0.75" fill="#f2962c"/>
+  <rect x="21.5" y="24.75" width="7" height="4" rx="0.75" fill="#3d8fc4"/>
 </svg>
