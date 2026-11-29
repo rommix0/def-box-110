@@ -83,15 +83,15 @@ void Lcd::paint(juce::Graphics& g)
         for (int s = 0; s < 16; ++s) {
             const auto c = juce::Point<float>(gx + (s + 0.5f) * colW, top + (row + 0.5f) * rowH);
             const bool on = shown.grid[(size_t)row][(size_t)s];
-            const bool cursor = shown.cursorStep == s && shown.cursorRow == row;
-            if (on || (cursor && blink)) {
+            const bool atCursor = shown.cursorStep == s && shown.cursorRow == row;
+            if (on || (atCursor && blink)) {
                 g.setColour(kInkOn);
                 g.fillEllipse(juce::Rectangle<float>(11.0f, 11.0f).withCentre(c));
             } else if (s >= shown.length) {
                 g.setColour(kInkFaint);              // steps past a 12-step pattern's end
                 g.fillEllipse(juce::Rectangle<float>(5.0f, 5.0f).withCentre(c));
             }
-            if (cursor) {
+            if (atCursor) {
                 g.setColour(kInkOn);
                 g.drawEllipse(juce::Rectangle<float>(15.0f, 15.0f).withCentre(c), 1.4f);
             }

@@ -168,8 +168,9 @@ void DefBoxProcessor::setStateInformation(const void* data, int size)
     // A newer format than this build knows, or memory that doesn't parse: keep the patterns we have.
     const int format = state.getProperty("format", kFormat);
     const auto mem = state.getProperty("memory").toString();
-    if (format > kFormat || !machine.fromHex(mem.toStdString()))
+    if (format > kFormat || !machine.fromHex(mem.toStdString())) {
         DBG("Def Box 110: saved patterns not loaded (format " << format << "); kept the current ones");
+    }
     state.removeProperty("memory", nullptr);
     state.removeProperty("format", nullptr);
     apvts.replaceState(state);
