@@ -92,4 +92,12 @@ Identical output; busy case and preset C1 measured faster than today; user tries
   goes back to one core until the next prepare() (never worse than one core); a failed thread start leaves the
   engine on one core. The golden hash is pinned per platform (MSVC x64, GCC x64 Linux), and every exactness test
   also compares against a single-thread render of the same run. Windows and Linux: ALL PASS (173 tests).
+- After the user's report ("the CPU usage seems worse than before", FL Studio, 512-sample buffer): the late-worker
+  rule fired whenever only the snare played (the audio thread then waits the snare's whole render, 3.9 ms against a
+  2.7 ms budget), so after three such blocks the engine stayed on one core for the session, still paying the
+  handoff. Fixed: a chunk is handed over only when both halves have work; a wait counts against the worker only
+  when the chunk took longer than one thread would have (this thread's work plus the worker's measured render time,
+  plus max(0.1 ms, 5% of the chunk)), and 64 good chunks in a row forgive one. Measured (Windows, share of one
+  core on the audio thread): snare alone 2 s then busy 71.9% (one core) -> 45.4%; with uneven 32-512 blocks 71.2%
+  -> 44.4%; busy at 64 samples 89.8% -> 48.1%; snare alone 38.0% -> 37.9%. Windows and Linux: ALL PASS (175 tests).
 
