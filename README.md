@@ -93,7 +93,7 @@ Def Box 110 has a stereo main output plus four extra stereo outputs: BD, SD, CP 
 
 ## Known limits
 
-The voices are full circuit simulations, and they are heavy. On the development PC, with every voice decaying from one hit, rendering runs at about 4× real time. A pattern that keeps the hi-hats and cymbal sounding all the time runs below real time (about 0.8× for preset C1), so it can crackle. Making the simulation faster is the next piece of work.
+The voices are full circuit simulations, and they are heavy. On the development PC (48 kHz, 512-sample buffers) preset C1 renders at about 1.65× real time, so it uses about 60% of one core. The heaviest case, all six voices accented on every beat so no circuit ever settles, runs at about 1.2×: it plays, with little headroom. Very small buffers or a slower PC may crackle on busy patterns.
 
 ## Install
 
@@ -124,7 +124,7 @@ cp -r "DefBox110-<version>-linux-x64/Def Box 110.vst3" ~/.vst3/
 
 ## Building from source
 
-JUCE 9.0.6 is downloaded automatically on the first configure.
+JUCE 9.0.6 is downloaded automatically on the first configure. During the build, a small tool (`gen_kernels`) writes each circuit's solver code from its netlist.
 
 ### Windows
 

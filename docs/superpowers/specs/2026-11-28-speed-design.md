@@ -110,3 +110,24 @@ can't change beyond rounding (the -60 dB null tests stay the guard).
 
 The fallbacks the user set aside earlier (blocks on separate cores; less headroom) come back to the user only if all
 of the above misses 2x.
+
+## Results (user stopped here, 2026-11-28: "Stop, I'll try it")
+
+Every change is exact: the generated kernels give bit-identical samples and Newton iterations to the generic path,
+and every null depth is unchanged to the decimal (worst single-hit -72.8 dB, busy -99.8 dB or deeper).
+
+| Change | Busy factor (engine test, vs base measured back to back) |
+|---|---|
+| Base (before any change) | 0.55-0.57x |
+| Constant entries once per step size | +6% |
+| One compact array for the planned entries | +15% cumulative |
+| Junction check reuses the assembly's exp() | +21% |
+| Factorisation and substitution generated per netlist at build time (`tools/gen_kernels.cpp`) | 1.81x cumulative |
+| Precomputed device matrix positions | 1.9x |
+| The check's exp() reused by the next assembly | 2.05x |
+
+Processor (48 kHz, 512-sample blocks): piece 1's case 4.2 -> 8.3x; **preset C1 0.80 -> 1.65x**; every voice every
+250 ms 0.58 -> 1.20x. The busy case misses the 2x goal; the user chose to try it as it is. Next levers if needed:
+matrix reuse (est. 10-20%), the snare block on a second core (est. busy 1.8-2x). Guards now: engine busy >= 1.0x;
+processor piece-1 case >= 4x, C1 >= 1.3x, busy >= 1.0x.
+
