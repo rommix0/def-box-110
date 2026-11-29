@@ -644,6 +644,24 @@ TEST(test_optimised_matches_reference_busy)
     }
 }
 
+// The fast assembly (constant entries built once per step size) equals the full one on every planned entry.
+TEST(test_stamp_base_matches_full_assembly)
+{
+    for (const char* name : { "bd", "sdcp", "metals" }) {
+        SourcesBlock src;
+        src.prepare();
+        VoiceBlock b;
+        b.prepare(name);
+        b.fire(b.line(std::string(name) == "bd" ? "BD" : std::string(name) == "sdcp" ? "SD" : "OH"));
+        for (int i = 0; i < 100; ++i) { src.step(); b.step(src); }
+        CHECK(b.circuit().checkAssembly(), std::string(name) + ": fast assembly matches the full one");
+    }
+    SourcesBlock src;
+    src.prepare();
+    for (int i = 0; i < 100; ++i) src.step();
+    CHECK(src.circuit().checkAssembly(), "sources (gate edges change the step size): fast assembly matches");
+}
+
 TEST(test_factorisations_counted)
 {
     SourcesBlock src;

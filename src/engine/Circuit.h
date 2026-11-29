@@ -57,6 +57,8 @@ public:
     int nodeCount() const { return (int)nodeNames.size(); }
     // true: always the dense solver with partial pivoting (null tests for the sparse one).
     void setReference(bool r) { reference = r; }
+    // Tests: the fast (sparse) assembly equals the full one on every planned entry, at the current state.
+    bool checkAssembly() const;
     const std::string& nodeName(int n) const { return nodeNames[n]; }
 
 private:
@@ -84,6 +86,7 @@ private:
     void flip(Inv& g);
     int firstCrossing(double& frac) const;
     void setH(double hh, bool backward);
+    void buildStampBase();                     // the planned entries' constant part at the current step size
     bool be = false;                           // capacitors use backward Euler (the sub-step after an edge)
     void capUpdate();
     bool subStep(double hh, int depth);
@@ -111,6 +114,13 @@ private:
     std::vector<LEnt> lEnt;
     std::vector<int> resetOff;
     std::vector<double> resetVal, ys, pinv;   // pinv: each pivot's reciprocal
+    // The planned entries' constant part for transient steps: resetVal (g0) plus every capacitor's conductance at
+    // the current step size and rule. Rebuilt only when those change. capIdx: per capacitor, the planned-entry
+    // index of (a,a), (b,b), (a,b), (b,a), or -1 where a terminal is ground.
+    std::vector<double> stampBase;
+    std::vector<int> capIdx;
+    double stampH = -1;
+    bool stampBe = false;
     bool dcOk = false;
     long long nIter = 0, nCap = 0, nFact = 0;
 };

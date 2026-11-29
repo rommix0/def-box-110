@@ -265,16 +265,22 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
 
 void Circuit::assemble(bool dc, bool sparse)
 {
-    if (sparse) for (size_t k = 0; k < resetOff.size(); ++k) a[resetOff[k]] = resetVal[k];
-    else a = g0;
+    const bool fast = sparse && !dc;            // the constant part, capacitors included, comes from stampBase
+    if (sparse) {
+        const std::vector<double>& base = fast ? stampBase : resetVal;
+        for (size_t k = 0; k < resetOff.size(); ++k) a[resetOff[k]] = base[k];
+    } else a = g0;
     std::fill(b.begin(), b.end(), 0.0);
     auto at = [&](int r, int c) -> double& { return a[(size_t)r * m + c]; };
     for (auto& s : src) b[s.row] = s.v;
     if (!dc) {
         for (auto& c : cap) {
             const double ieq = be ? c.geq * c.v : c.geq * c.v + c.i;
-            if (c.a > 0) { at(c.a - 1, c.a - 1) += c.geq; b[c.a - 1] += ieq; }
-            if (c.b > 0) { at(c.b - 1, c.b - 1) += c.geq; b[c.b - 1] -= ieq; }
+            if (c.a > 0) b[c.a - 1] += ieq;
+            if (c.b > 0) b[c.b - 1] -= ieq;
+            if (fast) continue;
+            if (c.a > 0) at(c.a - 1, c.a - 1) += c.geq;
+            if (c.b > 0) at(c.b - 1, c.b - 1) += c.geq;
             if (c.a > 0 && c.b > 0) { at(c.a - 1, c.b - 1) -= c.geq; at(c.b - 1, c.a - 1) -= c.geq; }
         }
     }
@@ -438,7 +444,20 @@ void Circuit::buildSparse()
     for (int i = 0; i < m; ++i) for (int j = 0; j < m; ++j) if (f[(size_t)i * m + j]) { resetOff.push_back(off(i, j)); resetVal.push_back(g0[off(i, j)]); }
     ys.assign(m, 0.0);
     pinv.assign(m, 0.0);
+    std::vector<int> idxOf((size_t)m * m, -1);
+    for (size_t k = 0; k < resetOff.size(); ++k) idxOf[(size_t)resetOff[k]] = (int)k;
+    capIdx.assign(cap.size() * 4, -1);
+    for (size_t k = 0; k < cap.size(); ++k) {
+        const int ca = cap[k].a - 1, cb = cap[k].b - 1;
+        if (ca >= 0) capIdx[4 * k] = idxOf[(size_t)ca * m + ca];
+        if (cb >= 0) capIdx[4 * k + 1] = idxOf[(size_t)cb * m + cb];
+        if (ca >= 0 && cb >= 0) { capIdx[4 * k + 2] = idxOf[(size_t)ca * m + cb]; capIdx[4 * k + 3] = idxOf[(size_t)cb * m + ca]; }
+    }
+    stampBase.assign(resetOff.size(), 0.0);
     sparseOk = true;
+    stampH = h;
+    stampBe = false;
+    buildStampBase();
 }
 
 bool Circuit::sparseSolve()
@@ -564,6 +583,45 @@ void Circuit::setH(double hh, bool backward)
 {
     be = backward;
     for (auto& c : cap) c.geq = (be ? 1 : 2) * c.c / hh;
+    if (sparseOk && (hh != stampH || backward != stampBe)) {
+        stampH = hh;
+        stampBe = backward;
+        buildStampBase();
+    }
+}
+
+void Circuit::buildStampBase()
+{
+    // Same order of additions as the full assembly (g0, then each capacitor in turn), so the sums are identical.
+    stampBase = resetVal;
+    for (size_t k = 0; k < cap.size(); ++k) {
+        const double g = cap[k].geq;
+        const int* ix = &capIdx[4 * k];
+        if (ix[0] >= 0) stampBase[(size_t)ix[0]] += g;
+        if (ix[1] >= 0) stampBase[(size_t)ix[1]] += g;
+        if (ix[2] >= 0) stampBase[(size_t)ix[2]] -= g;
+        if (ix[3] >= 0) stampBase[(size_t)ix[3]] -= g;
+    }
+}
+
+bool Circuit::checkAssembly() const
+{
+    // A test hook: assembles both ways into the working arrays, then puts them back.
+    auto* self = const_cast<Circuit*>(this);
+    if (!sparseOk) return true;
+    const auto keepA = a, keepB = b;
+    self->assemble(false, true);
+    const auto fastA = a, fastB = b;
+    self->assemble(false, false);
+    bool same = true;
+    for (int off : resetOff) {
+        const double x1 = fastA[(size_t)off], x2 = a[(size_t)off];
+        same = same && std::fabs(x1 - x2) <= 1e-12 * std::max(1.0, std::fabs(x2));
+    }
+    for (int i = 0; i < m; ++i) same = same && std::fabs(fastB[(size_t)i] - b[(size_t)i]) <= 1e-12 * std::max(1.0, std::fabs(b[(size_t)i]));
+    self->a = keepA;
+    self->b = keepB;
+    return same;
 }
 
 // Solves a step of length hh; if Newton doesn't converge, redoes it as two halves, down to depth more
