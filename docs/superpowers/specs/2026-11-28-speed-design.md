@@ -78,3 +78,35 @@ unknowns per transistor.
 
 Busy case at 2x or better on Windows (and measured on Linux), C1 measured, every voice within -60 dB of the
 reference, all tests green, on the `app` branch so the app and the speed-up land together.
+
+## Revision (user, 2026-11-28: "Straight to stage 2", then "Yes, inner loop")
+
+Measured while executing stage 1 (details in the plan's ledger):
+
+- **Loosening the junction-current tolerance** buys 12% at most inside the -60 dB rule: the snare's 6.5 iterations
+  per sample are driven by junction step-limiting on the noise-switched Q12, not by the tolerance. Not taken.
+- **Stage 2 doesn't fit these netlists.** Reducing to the non-linear ports leaves 18 (SD/CP) and 23 (metals)
+  unknowns, so a dense reduced solve would cost about 1,900 and 4,000 multiplications, against today's sparse
+  factorisation of about 250. Dropped.
+- **Where the time really goes** (busy snare, CPU cycles per Newton iteration): factorise + substitute 2,650
+  (50%) for about 410 multiply-adds; assemble 1,880 (36%); junction checks 670 (13%). The maths is small; the code
+  doing it is slow (two indirections per multiply-add into a dense 45x45 array, a full-row scan per pivot,
+  constant capacitor entries re-stamped every iteration).
+
+**Revised stage 1 (user: "Yes, inner loop"):** make each iteration cheaper with the same arithmetic, so the sound
+can't change beyond rounding (the -60 dB null tests stay the guard).
+
+1. **Generic fixes:** compact factor storage (values in one array in elimination order, update targets as indices
+   into it), no per-pivot row scan on the fast path (a fixed tiny-pivot test instead; the dense fallback stays),
+   constant stamps (resistors, capacitors at the current step size) built once per step size and copied in one go,
+   precomputed stamp positions for diodes and transistors, the junction checks reusing the exp() values assembly
+   already computed.
+2. **Matrix reuse** (the plan's Task 3, as designed) if it still pays once the factorisation is cheap.
+3. **If still short of 2x:** factorise / substitute / stamp code generated per netlist at build time (the netlists
+   are already compiled in), straight-line with fixed positions. Part-value overrides stay runtime values; only the
+   structure is fixed. Brought to the user before building, since it adds a build-time generator.
+4. Fast exp() only if a measurement shows it matters (std::exp measured 3.2 ns; about 0.2 us of 1.3 us per
+   iteration).
+
+The fallbacks the user set aside earlier (blocks on separate cores; less headroom) come back to the user only if all
+of the above misses 2x.
