@@ -1,6 +1,6 @@
 # Def Box 110, piece 3: the app (design)
 
-Date: 2026-11-28. Status: draft, for the user's approval.
+Date: 2026-11-28. Status: approved by the user 2026-11-28.
 
 Def Box 110 already has its voices (piece 1, circuit-simulated) and its sequencer (piece 2, `Machine` =
 `Engine` + `Sequencer` + `Keys`, merged at b1e2404). This piece puts them in front of a person: a
