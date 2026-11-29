@@ -4,7 +4,7 @@
 using namespace defbox;
 
 namespace {
-const juce::Colour kGlass { 0xffaab5a0 }, kInkOn { 0xff1d2420 }, kInkFaint { 0x261d2420 };
+const juce::Colour kGlass { 0xffbac5bd }, kInkOn { 0xff1d2420 }, kInkFaint { 0x1e1d2420 };
 
 juce::Font lcdFont(float h, bool bold = true) { return juce::Font(juce::FontOptions(panelTypeface(bold)).withHeight(h)); }
 
@@ -27,7 +27,52 @@ const char* modeName(Mode m)
     return "";
 }
 
+uint8_t segmentsOf(char c)
+{
+    static const uint8_t digits[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    if (c >= '0' && c <= '9') return digits[c - '0'];
+    switch (c) {
+    case 'A': return 0x77;
+    case 'b': return 0x7C;
+    case 'C': return 0x39;
+    case 'd': return 0x5E;
+    }
+    return 0;
+}
+
 const char* bottomName(uint8_t hit) { return hit == HCY ? "CYMBAL" : hit == HCP ? "CLAP" : "ACCENT"; }
+}
+
+void drawSevenSeg(juce::Graphics& g, juce::Rectangle<float> box, char c, juce::Colour on, juce::Colour off)
+{
+    // Segments a-g (bit 0 = top, clockwise, bit 6 = middle) as hexagons in an upright cell, then slanted.
+    const float h = box.getHeight(), slant = 0.1f, w = box.getWidth() - slant * h;
+    const float t = juce::jmin(w * 0.22f, h * 0.13f), gap = t * 0.18f, ht = t * 0.5f;
+    auto bar = [&](float x0, float y0, float x1, float y1) { // along x (y0 == y1) or along y (x0 == x1)
+        juce::Path p;
+        if (y0 == y1) {
+            p.startNewSubPath(x0 + gap, y0);
+            p.lineTo(x0 + gap + ht, y0 - ht); p.lineTo(x1 - gap - ht, y0 - ht); p.lineTo(x1 - gap, y0);
+            p.lineTo(x1 - gap - ht, y0 + ht); p.lineTo(x0 + gap + ht, y0 + ht);
+        } else {
+            p.startNewSubPath(x0, y0 + gap);
+            p.lineTo(x0 + ht, y0 + gap + ht); p.lineTo(x0 + ht, y1 - gap - ht); p.lineTo(x0, y1 - gap);
+            p.lineTo(x0 - ht, y1 - gap - ht); p.lineTo(x0 - ht, y0 + gap + ht);
+        }
+        p.closeSubPath();
+        return p;
+    };
+    const float l = ht, r = w - ht, top = ht, mid = h * 0.5f, bot = h - ht;
+    const juce::Path seg[7] = { bar(l, top, r, top), bar(r, top, r, mid), bar(r, mid, r, bot), bar(l, bot, r, bot),
+                                bar(l, mid, l, bot), bar(l, top, l, mid), bar(l, mid, r, mid) };
+    const auto toBox = juce::AffineTransform(1.0f, -slant, slant * h, 0.0f, 1.0f, 0.0f).translated(box.getX(), box.getY());
+    const uint8_t lit = segmentsOf(c);
+    for (int i = 0; i < 7; ++i) {
+        const auto col = (lit >> i) & 1 ? on : off;
+        if (col.isTransparent()) continue;
+        g.setColour(col);
+        g.fillPath(seg[i], toBox);
+    }
 }
 
 void Lcd::show(const Display& d, bool blinkOn)
@@ -115,18 +160,21 @@ void Lcd::paint(juce::Graphics& g)
     }
     {
         auto b = box(48.0f, 130.0f, "MEASURE");
-        g.setFont(lcdFont(big));
-        g.drawText(juce::String(shown.measure).paddedLeft('0', 3), b, juce::Justification::centred);
+        const auto digits = juce::String(shown.measure % 1000).paddedLeft('0', 3);
+        const float dh = big, dw = dh * 0.62f, step = dw + 6.0f;
+        const float x0 = b.getCentreX() - (3 * step - 6.0f) * 0.5f, y0 = b.getCentreY() - dh * 0.5f;
+        for (int i = 0; i < 3; ++i)
+            drawSevenSeg(g, { x0 + i * step, y0, dw, dh }, (char)digits[i], kInkOn, kInkFaint);
     }
     {
         auto b = box(182.0f, 46.0f, "BANK");
-        g.setFont(lcdFont(big * 0.7f));
-        g.drawText(juce::String::charToString((juce::juce_wchar)('A' + shown.bank)), b, juce::Justification::centred);
+        const float dh = big * 0.6f, dw = dh * 0.62f;
+        drawSevenSeg(g, juce::Rectangle<float>(dw, dh).withCentre(b.getCentre()), "AbCd"[shown.bank & 3], kInkOn, kInkFaint);
     }
     {
         auto b = box(232.0f, 56.0f, "RHYTHM");
-        g.setFont(lcdFont(big));
-        g.drawText(juce::String(shown.number), b, juce::Justification::centred);
+        const float dh = big, dw = dh * 0.62f;
+        drawSevenSeg(g, juce::Rectangle<float>(dw, dh).withCentre(b.getCentre()), (char)('0' + shown.number % 10), kInkOn, kInkFaint);
     }
     {
         auto b = box(292.0f, r.getWidth() - 300.0f, "MODE");
