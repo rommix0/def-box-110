@@ -37,11 +37,12 @@ std::vector<KeyDef> keyLayout()
 }
 
 // The instrument keys' pictures, drawn in a 40 x 30 box scaled into b.
-void drawPicture(juce::Graphics& g, Key k, juce::Rectangle<float> b)
+// ink: the picture's colour; bg: the key's face colour, used to cut the gaps between fingers.
+void drawPicture(juce::Graphics& g, Key k, juce::Rectangle<float> b, juce::Colour ink, juce::Colour bg)
 {
     const float sc = juce::jmin(b.getWidth() / 40.0f, b.getHeight() / 30.0f);
     const auto tf = juce::AffineTransform::scale(sc).translated(b.getCentreX() - 20.0f * sc, b.getCentreY() - 15.0f * sc);
-    juce::Path stroke, fill;
+    juce::Path stroke, fill, cuts;
     auto line = [&](float x0, float y0, float x1, float y1) { stroke.startNewSubPath(x0, y0); stroke.lineTo(x1, y1); };
     auto cymbal = [&](float cx, float cy, float w, float dome, float tilt) { // a lens, dome up (dome < 0) or down
         juce::Path c;
@@ -91,17 +92,36 @@ void drawPicture(juce::Graphics& g, Key k, juce::Rectangle<float> b)
         stand(8);
         cymbal(20, 9, 38, -3.5f, -0.18f);
         break;
-    case Key::CP: {                                // two palms meeting at the fingertips, with the clap's burst
-        juce::Path palm;
-        palm.addRoundedRectangle(-4.0f, -9.5f, 8.0f, 19.0f, 4.0f);
-        stroke.addPath(palm, juce::AffineTransform::rotation(0.2f).translated(14.5f, 18));
-        stroke.addPath(palm, juce::AffineTransform::rotation(-0.2f).translated(25.5f, 18));
-        line(6, 3, 9, 6.5f); line(3, 10, 7.5f, 11); line(34, 3, 31, 6.5f); line(37, 10, 32.5f, 11);
+    case Key::CP: {                                // two hands meeting at the fingertips, with the clap's burst
+        // One hand, palm out, fingers up, wrist at (0, 0); the thumb on the left.
+        juce::Path hand, gaps;
+        hand.addRoundedRectangle(-5.0f, -14.0f, 10.0f, 14.0f, 2.5f);
+        const float tops[4] = { -24.0f, -26.5f, -25.5f, -22.5f };
+        for (int i = 0; i < 4; ++i) hand.addRoundedRectangle(-5.0f + 2.5f * (float)i, tops[i], 2.5f, -10.0f - tops[i], 1.25f);
+        juce::Path thumb;
+        thumb.addRoundedRectangle(-1.6f, -9.5f, 3.2f, 9.5f, 1.6f);
+        hand.addPath(thumb, juce::AffineTransform::rotation(-0.6f).translated(-4.0f, -4.5f));
+        for (int i = 1; i < 4; ++i) {
+            gaps.startNewSubPath(-5.0f + 2.5f * (float)i, juce::jmin(tops[i - 1], tops[i]) - 1.0f);
+            gaps.lineTo(-5.0f + 2.5f * (float)i, -14.0f);
+        }
+        const auto left = juce::AffineTransform::rotation(0.33f).translated(11.5f, 29.5f);
+        const auto right = juce::AffineTransform::scale(-1.0f, 1.0f).followedBy(juce::AffineTransform::rotation(-0.33f)).translated(28.5f, 29.5f);
+        fill.addPath(hand, left);
+        fill.addPath(hand, right);
+        cuts.addPath(gaps, left);
+        cuts.addPath(gaps, right);
+        line(5, 2.5f, 8, 6); line(2.5f, 9.5f, 6.5f, 10.5f); line(35, 2.5f, 32, 6); line(37.5f, 9.5f, 33.5f, 10.5f);
         break;
     }
     default: break;
     }
     g.fillPath(fill, tf);
+    if (!cuts.isEmpty()) {
+        g.setColour(bg);
+        g.strokePath(cuts, juce::PathStrokeType(0.8f * sc), tf);
+        g.setColour(ink);
+    }
     g.strokePath(stroke, juce::PathStrokeType(2.3f * sc, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), tf);
 }
 }
@@ -205,7 +225,7 @@ void PanelKey::paint(juce::Graphics& g)
     const auto ink = lit ? kBlock : kWhite;
     g.setColour(ink);
     if (text.isEmpty()) {
-        drawPicture(g, key, face.reduced(face.getWidth() * 0.12f, face.getHeight() * 0.1f));
+        drawPicture(g, key, face.reduced(face.getWidth() * 0.12f, face.getHeight() * 0.1f), ink, lit ? kOrange : kBlue);
     } else if (text.length() == 1 && juce::CharacterFunctions::isDigit(text[0])) {
         const float dh = face.getHeight() * 0.56f;
         drawSevenSeg(g, juce::Rectangle<float>(dh * 0.6f, dh).withCentre(face.getCentre()), (char)text[0], ink,
