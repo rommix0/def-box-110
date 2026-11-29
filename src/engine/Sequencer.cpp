@@ -128,12 +128,15 @@ void Sequencer::setSampleRate(double rate)
 void Sequencer::setTempo(double b)
 {
     b = std::clamp(b, 45.0, 300.0);
+    if (b == bpm) return;
     if (isRunning && nextStep > 0) {
-        // Keep the last fired step where it was; the rest of the bar moves to the new tempo.
+        // Keep the last fired step where it was; the rest of the bar moves to the new tempo. A next step whose new
+        // time has already passed plays now, not together with the ones after it.
         const double len = barLength(), last = std::min(nextStep, barLength()) - 1;
         const double anchor = barStart + last * barSamples() / len;
         bpm = b;
         barStart = anchor - last * barSamples() / len;
+        if (nextStep < barLength()) barStart = std::max(barStart, (double)now - nextStep * barSamples() / len);
     } else {
         bpm = b;
     }
@@ -197,6 +200,11 @@ void Sequencer::setClock(Clock c)
 
 void Sequencer::halt()
 {
+    if (targetPend) {                            // a change waiting for the bar line applies now: nothing plays
+        playing = pendPlay;
+        hold = pendHold;
+        targetPend = false;
+    }
     isRunning = false;
     nextStep = 0;
     syncCont = false;

@@ -1,6 +1,7 @@
 #include "Machine.h"
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace defbox {
 
@@ -23,6 +24,10 @@ bool Machine::prepare(double rate, const Tuning& t, std::string* err)
     seq.setSampleRate(rate);
     keys.setSampleRate(rate);
     const bool ok = engine.prepare(rate, t, err);
+    if (loadState.load(std::memory_order_acquire) == kStaged) { // a save loaded before prepare (process isn't running)
+        seq.loadMemory(staged);
+        loadState.store(kIdle, std::memory_order_release);
+    }
     publish();
     return ok;
 }
@@ -34,17 +39,20 @@ void Machine::trigger(uint8_t hits, int offset)
 
 void Machine::process(float* main, float* const* own, int n, const KeyEvent* keyEvents, int nKeys, const HostTime* host)
 {
-    if (loadState.load(std::memory_order_acquire) == 2) {
+    int expect = kStaged;
+    const bool loaded = loadState.compare_exchange_strong(expect, kCopying, std::memory_order_acq_rel);
+    if (loaded) {
         seq.loadMemory(staged);
-        loadState.store(0, std::memory_order_release);
+        loadState.store(kApplied, std::memory_order_release);
     }
     nFired = 0;
     StepEvent steps[64];
     int pos = 0, ki = 0;
+    auto at = [&](int i) { return std::clamp(keyEvents[i].offset, 0, n - 1); }; // offsets past the block: its last sample
     while (pos < n) {
         // Key events at this sample first, then the steps up to the next key event.
-        while (ki < nKeys && std::clamp(keyEvents[ki].offset, 0, n - 1) <= pos) trigger(keys.handle(keyEvents[ki++]), pos);
-        const int end = ki < nKeys ? std::clamp(keyEvents[ki].offset, pos + 1, n) : n;
+        while (ki < nKeys && at(ki) <= pos) trigger(keys.handle(keyEvents[ki++]), pos);
+        const int end = ki < nKeys ? at(ki) : n;
         HostTime h {};
         if (host) h = advanced(*host, pos, sr);
         const int c = seq.process(end - pos, host ? &h : nullptr, steps, 64);
@@ -57,34 +65,41 @@ void Machine::process(float* main, float* const* own, int n, const KeyEvent* key
     }
     engine.process(main, own, n);
     publish();
+    expect = kApplied;
+    if (loaded) loadState.compare_exchange_strong(expect, kIdle, std::memory_order_acq_rel); // unless a newer load came
 }
 
 void Machine::publish()
 {
-    Snapshot& s = slots[(size_t)writeSlot];
-    s.display = keys.display();
-    s.memory = seq.memory();
-    writeSlot = middle.exchange(writeSlot | kFresh, std::memory_order_acq_rel) & 3;
+    displays.slot() = keys.display();
+    displays.publish();
+    memories.slot() = seq.memory();
+    memories.publish();
 }
 
-const Machine::Snapshot& Machine::latest() const
+std::string Machine::toHex() const
 {
-    if (middle.load(std::memory_order_acquire) & kFresh) readSlot = middle.exchange(readSlot, std::memory_order_acq_rel) & 3;
-    return slots[(size_t)readSlot];
+    std::lock_guard<std::mutex> lock(loadLock);
+    if (loadState.load(std::memory_order_acquire) != kIdle) return lastLoaded; // loaded, not yet published
+    return memoryToHex(memories.read());
 }
-
-Display Machine::display() const { return latest().display; }
-
-std::string Machine::toHex() const { return memoryToHex(latest().memory); }
 
 bool Machine::fromHex(const std::string& hex)
 {
     Memory m;
     if (!memoryFromHex(hex, m)) return false;
-    int idle = 0;
-    if (!loadState.compare_exchange_strong(idle, 1, std::memory_order_acq_rel)) return false; // the last load isn't in yet
+    std::lock_guard<std::mutex> lock(loadLock);
+    for (int s = loadState.load(std::memory_order_acquire);;) {
+        if (s == kCopying) {                      // process() is copying the last one: a memcpy's wait
+            std::this_thread::yield();
+            s = loadState.load(std::memory_order_acquire);
+            continue;
+        }
+        if (loadState.compare_exchange_weak(s, kWriting, std::memory_order_acq_rel)) break;
+    }
     staged = m;
-    loadState.store(2, std::memory_order_release);
+    lastLoaded = memoryToHex(m);
+    loadState.store(kStaged, std::memory_order_release);
     return true;
 }
 

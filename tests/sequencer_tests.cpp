@@ -1170,7 +1170,7 @@ TEST(sq_machine_save_load)
     const std::string hex = memoryToHex(other.memory());
     bool first = false, second = true, bad = true;
     std::thread([&] { first = m->fromHex(hex); second = m->fromHex(hex); bad = m->fromHex("01zz"); }).join();
-    CHECK(first && !second && !bad, "staged; a second load waits for the first; bad input refused");
+    CHECK(first && second && !bad, "staged; a second load replaces the first; bad input refused");
     CHECK(m->sequencer().pattern(5).steps[7] == 0, "not applied before the next block");
     runMachine(*m, 64, 64, {});
     CHECK(m->sequencer().pattern(5).steps[7] == HCY && m->sequencer().song(1).measures[3] == 5, "applied by process()");
@@ -1247,4 +1247,111 @@ TEST(sq_presets_match_charts)
         CHECK(presetPattern(i).steps == want.steps && presetPattern(i).length == want.length, std::string(p.name));
         CHECK(s.pattern(16 + i).steps == want.steps, std::string(p.name) + " in bank " + (i < 8 ? "C" : "D"));
     }
+}
+
+// ---------------------------------------------------------------- Final review fixes
+TEST(sq_fix_tempo_up_no_burst)
+{
+    // Speeding up while running: steps whose new time has passed must not all fire at once.
+    auto s = intSeq(60);                        // a 16th is 12000 samples
+    fill(s, 0, HBD);
+    s.selectPattern(0);
+    s.start();
+    long long now = 0;
+    auto v = run(s, now, 34304);                // steps 0-2 fired
+    s.setTempo(240);
+    const auto rest = run(s, now, 48000);
+    v.insert(v.end(), rest.begin(), rest.end());
+    for (size_t i = 1; i < v.size(); ++i)
+        CHECK(v[i].at - v[i - 1].at >= 3000, "no stacked steps: " + std::to_string(v[i - 1].at) + " then " + std::to_string(v[i].at));
+    CHECK(v.size() > 3 && v[3].step == 3 && v[3].at == 34304, "the next step plays at once, then at the new tempo");
+}
+
+TEST(sq_fix_tempo_same_value_no_drift)
+{
+    auto render = [](int block) {
+        auto s = intSeq(133);
+        fill(s, 0, HBD);
+        s.selectPattern(0);
+        s.start();
+        long long now = 0;
+        std::vector<Ev> v;
+        for (int i = 0; i < 2000; ++i) {
+            s.setTempo(133);                    // as a host parameter would, every block
+            const auto e = run(s, now, block, block);
+            v.insert(v.end(), e.begin(), e.end());
+        }
+        return v;
+    };
+    const auto a = render(64), b = render(512);
+    std::vector<Ev> a2;
+    for (const auto& e : a) if (e.at < 2000LL * 64) a2.push_back(e);
+    std::vector<Ev> b2;
+    for (const auto& e : b) if (e.at < 2000LL * 64) b2.push_back(e);
+    CHECK(!a2.empty() && sameEvents(a2, b2), "setting the same tempo every block changes nothing");
+}
+
+TEST(sq_fix_host_mode_when_daw_stops)
+{
+    auto s = hostSeq();
+    Keys k(s);
+    long long now = 0;
+    runHost(s, now, 0.0, 120, 10000);
+    shifted(k, Key::N4);                        // STEP WRITE, waiting for the bar line
+    StepEvent buf[64];
+    const HostTime stopped = hostAt(10000 * ppqPerSample(120), 120, false);
+    s.process(512, &stopped, buf, 64);
+    k.advance(512);
+    CHECK(k.mode() == Mode::StepWrite, "the DAW stopped before the bar line: the requested mode applies now");
+    press(k, Key::SD);
+    CHECK(k.display().cursorRow == 2, "and the keys act in it");
+}
+
+TEST(sq_fix_save_before_process)
+{
+    auto m = std::make_unique<Machine>();
+    Sequencer a, b;
+    a.setStep(2, 3, HSD, true);
+    b.setStep(4, 5, HCP, true);
+    const std::string ha = memoryToHex(a.memory()), hb = memoryToHex(b.memory());
+    CHECK(m->fromHex(ha), "loaded before prepare");
+    CHECK(m->toHex() == ha, "a save before any process() gives what was loaded");
+    CHECK(m->prepare(48000), "prepare");
+    CHECK(m->sequencer().pattern(2).steps[3] == HSD, "prepare applies a staged load");
+    CHECK(m->fromHex(ha) && m->fromHex(hb), "a newer load replaces a pending one");
+    CHECK(m->toHex() == hb, "and is what a save gives");
+    runMachine(*m, 64, 64, {});
+    CHECK(m->sequencer().pattern(4).steps[5] == HCP && m->sequencer().pattern(2).steps[3] == 0, "the newest load is applied");
+    CHECK(m->toHex() == hb, "and published");
+}
+
+TEST(sq_fix_two_reader_threads)
+{
+    auto m = intMachine();
+    m->sequencer().setStep(0, 0, HBD, true);
+    std::vector<float> first(64);
+    m->process(first.data(), nullptr, 64, nullptr, 0, nullptr); // publishes the step
+    std::atomic<bool> stop { false };
+    std::atomic<int> bad { 0 };
+    const std::string want = memoryToHex(m->sequencer().memory());
+    std::thread saver([&] { while (!stop) if (m->toHex() != want) ++bad; });
+    std::thread panel([&] { while (!stop) if (m->display().bank != 2) ++bad; });
+    std::vector<float> main(64);
+    for (int i = 0; i < 20000; ++i) m->process(main.data(), nullptr, 64, nullptr, 0, nullptr);
+    stop = true;
+    saver.join();
+    panel.join();
+    CHECK(bad == 0, "two reader threads never see a torn or wrong copy: " + std::to_string(bad.load()));
+}
+
+TEST(sq_fix_key_offset_past_block)
+{
+    auto m = intMachine();
+    const KeyEvent keys[] = { { 0, Key::Shift, true }, { 0, Key::N4, true }, { 0, Key::N4, false }, { 0, Key::Shift, false },
+                              { 0, Key::Bank, true }, { 0, Key::Bank, false }, { 0, Key::Bank, true }, { 0, Key::Bank, false },
+                              { 0, Key::N1, true }, { 0, Key::N1, false }, { 0, Key::BD, true }, { 0, Key::BD, false },
+                              { 512, Key::Start, true } };
+    std::vector<float> main(512);
+    m->process(main.data(), nullptr, 512, keys, 13, nullptr);
+    CHECK(m->sequencer().pattern(0).steps[0] == HBD, "a key event at offset n is applied at the block's last sample, not dropped");
 }
