@@ -294,7 +294,7 @@ void Circuit::assemble(bool dc, bool sparse)
     for (size_t di = 0; di < dio.size(); ++di) {
         auto& d = dio[di];
         const int* ix = &dioIdx[4 * di];
-        const double nvt = d.n * kVt, e = safeExp(d.vd / nvt);
+        const double nvt = d.n * kVt, e = d.vd == d.kv ? d.ke : safeExp(d.vd / nvt);
         d.e = e;
         const double id = d.is * (e - 1) + kGmin * d.vd, g = d.is * e / nvt + kGmin, ieq = id - g * d.vd;
         if (d.a > 0) { add(ix[0], d.a - 1, d.a - 1, g); b[d.a - 1] -= ieq; }
@@ -306,7 +306,7 @@ void Circuit::assemble(bool dc, bool sparse)
     for (size_t qi = 0; qi < bjt.size(); ++qi) {
         auto& q = bjt[qi];
         const int* qx = &bjtIdx[9 * qi];
-        const double ef = safeExp(q.vbe / kVt), er = safeExp(q.vbc / kVt);
+        const double ef = q.vbe == q.kbe ? q.keBe : safeExp(q.vbe / kVt), er = q.vbc == q.kbc ? q.keBc : safeExp(q.vbc / kVt);
         q.ef = ef;
         q.er = er;
         const double iF = q.is * (ef - 1), iR = q.is * (er - 1);
@@ -554,21 +554,29 @@ bool Circuit::solve(bool dc, int maxIter)
         bool limited = false;
         double ierr = 0;                         // largest junction current error of the linearisation just used
         // Current of a junction (saturation current is, slope voltage nvt) at v, minus its linearisation at vl.
-        // el: exp(vl / nvt), already computed by the assembly that linearised at vl.
-        auto linErr = [](double is, double nvt, double vl, double el, double v2) {
-            return std::fabs(is * (safeExp(v2 / nvt) - el) - is * el / nvt * (v2 - vl));
+        // el: exp(vl / nvt), already computed by the assembly that linearised at vl; e2 gets exp(v2 / nvt).
+        auto linErr = [](double is, double nvt, double vl, double el, double v2, double& e2) {
+            e2 = safeExp(v2 / nvt);
+            return std::fabs(is * (e2 - el) - is * el / nvt * (v2 - vl));
         };
         for (auto& d : dio) {
             const double vnew = v(d.a) - v(d.k), vl = pnjlim(vnew, d.vd, d.n * kVt, d.vc);
             limited |= vl != vnew;
-            if (!limited && !reference) ierr = std::max(ierr, linErr(d.is, d.n * kVt, d.vd, d.e, vnew));
+            if (!limited && !reference) {
+                ierr = std::max(ierr, linErr(d.is, d.n * kVt, d.vd, d.e, vnew, d.ke));
+                d.kv = vnew;
+            }
             d.vd = vl;
         }
         for (auto& q : bjt) {
             const double be = q.s * (v(q.b) - v(q.e)), bc = q.s * (v(q.b) - v(q.c));
             const double beL = pnjlim(be, q.vbe, kVt, q.vc), bcL = pnjlim(bc, q.vbc, kVt, q.vc);
             limited |= beL != be || bcL != bc;
-            if (!limited && !reference) ierr = std::max(ierr, linErr(q.is, kVt, q.vbe, q.ef, be) + 2 * linErr(q.is, kVt, q.vbc, q.er, bc));
+            if (!limited && !reference) {
+                ierr = std::max(ierr, linErr(q.is, kVt, q.vbe, q.ef, be, q.keBe) + 2 * linErr(q.is, kVt, q.vbc, q.er, bc, q.keBc));
+                q.kbe = be;
+                q.kbc = bc;
+            }
             q.vbe = beL; q.vbc = bcL;
         }
         if (dx < kTol && !limited) return true;

@@ -1,4 +1,5 @@
 #pragma once
+#include <limits>
 #include "Kernels.h"
 #include <cstdint>
 #include <cmath>
@@ -74,8 +75,12 @@ private:
     struct Res { std::string name; int a, b; double r; };
     struct Cap { std::string name; int a, b; double c, geq = 0, v = 0, i = 0; };
     // e*: exp(junction voltage / slope) at the last assembly's linearisation point, reused by solve()'s check.
-    struct Dio { std::string name; int a, k; double is = 2.5e-9, n = 1.75, vd = 0, isOv = -1, vc = 0, e = 1; };
-    struct Bjt { std::string name; int c, b, e; double s; double is = 1e-14, bf = 200, br = 4, vbe = 0, vbc = 0, bfOv = -1, vc = 0, ef = 1, er = 1; };
+    // k*: a junction voltage solve()'s check evaluated exp() at, and that value (NaN key: none), reused by the next
+    // assembly when it linearises at exactly that voltage.
+    struct Dio { std::string name; int a, k; double is = 2.5e-9, n = 1.75, vd = 0, isOv = -1, vc = 0, e = 1,
+                 kv = std::numeric_limits<double>::quiet_NaN(), ke = 0; };
+    struct Bjt { std::string name; int c, b, e; double s; double is = 1e-14, bf = 200, br = 4, vbe = 0, vbc = 0, bfOv = -1, vc = 0, ef = 1, er = 1,
+                 kbe = std::numeric_limits<double>::quiet_NaN(), keBe = 0, kbc = std::numeric_limits<double>::quiet_NaN(), keBc = 0; };
     struct Src { std::string name; int p, m, row; double v; bool blep = false; double level = 0, corr = 0; };
     struct Inv { std::string name; int in, src; double vdd, vth, vinPrev = 0; bool high = true; };
     struct Amp { std::string name; int inp, inn, out, p, row; double vpLin = 0; };
