@@ -689,14 +689,20 @@ TEST(test_generated_kernels_match_generic)
         CHECK(a.circuit().generated() && !b.circuit().generated(), "one of each");
         const int every = (int)(0.25 * kSimRate), n = (int)(0.6 * kSimRate);
         bool same = true;
+        double peak = 0;
         for (int i = 0; i < n; ++i) {
-            if (i % every == 0) { a.fire(a.line(x.line)); b.fire(b.line(x.line)); }
+            if (i % every == 0) {
+                if (std::string(x.line) == "CP") { fireClap(a, ClapTiming {}); fireClap(b, ClapTiming {}); }
+                else { CHECK(a.line(x.line) >= 0, "line exists"); a.fire(a.line(x.line)); b.fire(b.line(x.line)); }
+            }
             src.step();
             const double ya = a.step(src), yb = b.step(src);
             same = same && ya == yb && a.out2() == b.out2();
+            peak = std::max(peak, std::fabs(std::string(x.line) == "CP" ? a.out2() : ya));
         }
         CHECK(same, std::string(x.circuit) + " " + x.line + ": generated and generic kernels give identical samples");
         CHECK(a.circuit().iterations() == b.circuit().iterations(), "and the same Newton iterations");
+        CHECK(peak > 0.01, std::string(x.circuit) + " " + x.line + ": the voice actually sounded (" + std::to_string(peak) + " V)");
     }
     SourcesBlock s1, s2;
     s1.prepare();
