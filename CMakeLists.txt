@@ -26,3 +26,8 @@ set_target_properties(engine_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_B
 add_executable(voicesim tools/voicesim.cpp)
 target_link_libraries(voicesim PRIVATE defbox_engine)
 set_target_properties(voicesim PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+
+# presetrender: renders the 16 presets through the whole machine for the listening round.
+add_executable(presetrender tools/presetrender.cpp)
+target_link_libraries(presetrender PRIVATE defbox_engine)
+set_target_properties(presetrender PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})

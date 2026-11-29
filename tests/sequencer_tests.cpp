@@ -1201,3 +1201,50 @@ TEST(sq_machine_load_while_playing)
     for (size_t i = 1; i < bar2.size(); ++i) CHECK(bar2[i] - bar2[i - 1] == 8000, "triplet spacing");
     CHECK(m->sequencer().running(), "measures 2-6 (empty after the load) keep it running");
 }
+
+// ---------------------------------------------------------------- Task 7: our 16 presets
+#include "Presets.h"
+#include <cstring>
+
+TEST(sq_presets_well_formed)
+{
+    for (int i = 0; i < 16; ++i) {
+        const Preset& p = preset(i);
+        const std::string name = p.name ? p.name : "";
+        CHECK(!name.empty() && p.bpm >= 45 && p.bpm <= 300, "preset " + std::to_string(i));
+        CHECK(p.length == ((i == 11 || i == 12) ? 12 : 16), name + ": D4 and D5 are 12 steps, the rest 16");
+        for (const char* row : p.rows) {
+            bool ok = row && (int)std::strlen(row) == p.length;
+            for (int c = 0; ok && c < p.length; ++c) ok = row[c] == 'x' || row[c] == '.';
+            CHECK(ok, name + ": every row is `length` characters of x and .");
+        }
+    }
+}
+
+TEST(sq_presets_every_row_used)
+{
+    uint8_t used = 0;
+    bool chAndOh = false;
+    for (int i = 0; i < 16; ++i)
+        for (uint8_t b : presetPattern(i).steps) {
+            used |= b;
+            chAndOh = chAndOh || ((b & (HCH | HOH)) == (HCH | HOH));
+        }
+    CHECK(used == 0x7F, "every row is used somewhere");
+    CHECK(chAndOh, "some step has CH and OH together (the accented closed hat)");
+}
+
+TEST(sq_presets_match_charts)
+{
+    const uint8_t rowHit[7] = { HCH, HOH, HSD, HBD, HAC, HCY, HCP };
+    Sequencer s;
+    for (int i = 0; i < 16; ++i) {
+        const Preset& p = preset(i);
+        Pattern want;
+        want.length = (uint8_t)p.length;
+        for (int r = 0; r < 7; ++r)
+            for (int c = 0; c < p.length; ++c) if (p.rows[r][c] == 'x') want.steps[(size_t)c] |= rowHit[r];
+        CHECK(presetPattern(i).steps == want.steps && presetPattern(i).length == want.length, std::string(p.name));
+        CHECK(s.pattern(16 + i).steps == want.steps, std::string(p.name) + " in bank " + (i < 8 ? "C" : "D"));
+    }
+}

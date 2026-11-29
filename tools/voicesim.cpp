@@ -4,6 +4,7 @@
 // also name sdcp). Values take SPICE suffixes in any case (f p n u k meg). 44.1 kHz, volume 1, balance centre, accent 0;
 // writes that voice's separate output, resampler delay removed, as a 32-bit float WAV. Exit 1 on bad input.
 #include "Engine.h"
+#include "wav.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -15,18 +16,6 @@
 using namespace defbox;
 
 namespace {
-void writeWavFloat(const char* path, const std::vector<float>& x, int sr)
-{
-    std::ofstream f(path, std::ios::binary);
-    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
-    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
-    const uint32_t bytes = (uint32_t)x.size() * 4;
-    f.write("RIFF", 4); u32(36 + bytes); f.write("WAVEfmt ", 8);
-    u32(16); u16(3); u16(1); u32(sr); u32(sr * 4); u16(4); u16(32);
-    f.write("data", 4); u32(bytes);
-    f.write(reinterpret_cast<const char*>(x.data()), bytes);
-}
-
 int fail(const std::string& why)
 {
     std::fprintf(stderr, "voicesim: %s\n", why.c_str());
