@@ -194,7 +194,7 @@ namespace {
 struct TimedHit { int at; uint8_t mask; };
 struct Run { std::vector<float> main; std::vector<float> own[4]; };
 
-Run renderEngine(Engine& e, int n, const std::vector<TimedHit>& hits, int block = 512, bool withOwn = true)
+Run renderEngine(Engine& e, int n, const std::vector<TimedHit>& hits, int block = 512, bool withOwn = false)
 {
     Run r;
     r.main.assign(n, 0.0f);
@@ -266,13 +266,16 @@ TEST(test_volume_zero_silent) { CHECK(peakOf(0x7F, 0.5f, 1.0f, 0.0f) == 0.0f, "v
 
 TEST(test_own_outputs)
 {
+    auto e0 = makeEngine(0.5f, 0.5f, 0.5f);
+    const auto a = renderEngine(e0, 22050, { { 0, HBD } });
     auto e = makeEngine(0.5f, 0.5f, 0.5f);
-    const auto r = renderEngine(e, 22050, { { 0, HBD } });
+    const auto r = renderEngine(e, 22050, { { 0, HBD } }, 512, true);
+    CHECK(peakAbs(r.main) < 1e-6f, "kick on its own output leaves Main: " + std::to_string(peakAbs(r.main)));
     float diff = 0;
-    for (size_t i = 0; i < r.main.size(); ++i) diff = std::max(diff, std::fabs(r.main[i] - r.own[OBD][i]));
-    CHECK(peakAbs(r.own[OBD]) > 0.005f && diff < 1e-6f, "kick on its own output equals the kick in main at balance centre");
+    for (size_t i = 0; i < a.main.size(); ++i) diff = std::max(diff, std::fabs(a.main[i] - r.own[OBD][i]));
+    CHECK(peakAbs(r.own[OBD]) > 0.005f && diff < 1e-6f, "its own output equals what Main had, at balance centre");
     auto f = makeEngine(0.5f, 0.5f, 0.5f);
-    const auto s = renderEngine(f, 22050, { { 0, HOH } });
+    const auto s = renderEngine(f, 22050, { { 0, HOH } }, 512, true);
     CHECK(peakAbs(s.own[OMetals]) > 0.005f, "open hat on the metals output");
     // Nowhere else: the other blocks only leak.
     const float other = std::max({ peakAbs(s.own[OBD]), peakAbs(s.own[OSD]), peakAbs(s.own[OCP]) });
@@ -384,12 +387,12 @@ TEST(test_trigger_offsets_out_of_range)
     std::vector<float> main(256);
     int accepted = 0;
     for (int off : { -5, 256, 356 }) accepted += e.trigger(HCH, off) ? 1 : 0;
-    for (int i = 0; i < 100; ++i) accepted += e.trigger(HSD, i % 256) ? 1 : 0;
+    for (int i = 0; i < Engine::kQueue + 36; ++i) accepted += e.trigger(HSD, i % 256) ? 1 : 0;
     e.process(main.data(), nullptr, 256);
     bool finite = true;
     for (float s : main) finite = finite && std::isfinite(s);
     CHECK(finite, "finite output");
-    CHECK(accepted <= 64, "at most 64 triggers per block (" + std::to_string(accepted) + ")");
+    CHECK(accepted == Engine::kQueue, "at most kQueue triggers per block (" + std::to_string(accepted) + ")");
     CHECK(peakAbs(main) > 0.0f, "the accepted ones played");
 }
 
@@ -1393,7 +1396,7 @@ TEST(test_render_wavs)
         { "oh", HOH, OMetals, 1.5 }, { "cy", HCY, OMetals, 2.0 }, { "cp", HCP, OCP, 0.5 } };
     for (auto& [name, m, o, secs] : v) {
         auto e = makeEngine(0.5f, 0.0f, 1.0f);
-        const auto r = renderEngine(e, (int)(secs * sr), { { 0, m } });
+        const auto r = renderEngine(e, (int)(secs * sr), { { 0, m } }, 512, true);
         const int lat = e.latencySamples();
         writeWav16(dir / (std::string(name) + ".wav"), fullScale(std::vector<float>(r.own[o].begin() + lat, r.own[o].end())), sr);
     }

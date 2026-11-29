@@ -35,12 +35,12 @@ public:
     bool prepare(double sr, const Tuning& t = {}, std::string* err = nullptr);
     bool trigger(uint8_t mask, int offset);    // for the next process(); false when the queue is full
     void setControls(float balance, float accent, float volume);
-    // own: 4 separate outputs (Out order); own or any own[i] may be nullptr. Every voice also stays in main.
-    // Separate outputs carry accent and volume.
+    // own: 4 separate outputs (Out order); own or any own[i] may be nullptr. A voice with its own output leaves main.
+    // Separate outputs carry accent and volume, not balance.
     void process(float* main, float* const* own, int n);
     int latencySamples() const { return rs[0].latencyHost(); } // resampler delay, host samples
 
-    static constexpr int kQueue = 64;
+    static constexpr int kQueue = 512;          // steps, key hits and MIDI hits in one block
     // Bus volts to the output stage's units. The drum and metals buses reach the wiper (where the clap joins)
     // through VR2's halves: about 0.4 at balance centre (10k into about 6.8k). kVoltsToFloat: the loudest single
     // voice peaks near 0.5 in main at volume 1, balance centre.

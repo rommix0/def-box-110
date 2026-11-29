@@ -1355,3 +1355,29 @@ TEST(sq_fix_key_offset_past_block)
     m->process(main.data(), nullptr, 512, keys, 13, nullptr);
     CHECK(m->sequencer().pattern(0).steps[0] == HBD, "a key event at offset n is applied at the block's last sample, not dropped");
 }
+
+// ---------------------------------------------------------------- App piece: MIDI hits
+TEST(sq_play_hit_sounds_not_fired)
+{
+    auto m = intMachine();
+    CHECK(m->playHit(HBD, 10), "queued");
+    std::vector<float> main(512);
+    float peak = 0;
+    for (int b = 0; b < 10; ++b) {
+        m->process(main.data(), nullptr, 512, nullptr, 0, nullptr);
+        for (float x : main) peak = std::max(peak, std::fabs(x));
+        int c = -1;
+        m->lastHits(c);
+        CHECK(c == 0, "a MIDI hit is not in lastHits");
+    }
+    CHECK(peak > 0.005f, "a MIDI hit sounds: " + std::to_string(peak));
+}
+
+TEST(sq_play_hit_flood_keeps_steps)
+{
+    auto m = intMachine();
+    m->sequencer().setStep(0, 0, HBD, true);
+    for (int i = 0; i < 300; ++i) m->playHit(HSD, i);
+    const auto v = runMachine(*m, 512, 512, startA1());
+    CHECK(v.size() == 1 && v[0].at == 0 && v[0].hits == HBD, "300 MIDI hits in the block don't push out step 1's kick");
+}

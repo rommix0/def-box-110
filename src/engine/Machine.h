@@ -45,6 +45,8 @@ public:
     void setTempo(double bpm) { seq.setTempo(bpm); }
     // keys sorted by offset; a key event applies before a step at the same offset. host: nullptr outside a DAW.
     void process(float* main, float* const* own, int n, const KeyEvent* keys, int nKeys, const HostTime* host);
+    // A hit for the next process(), straight to the voices (MIDI in): not a key, not in lastHits. false: queue full.
+    bool playHit(uint8_t hits, int offset) { return engine.trigger(hits, offset); }
     const Fired* lastHits(int& count) const { count = nFired; return fired.data(); } // what the last process() sent
     int latencySamples() const { return engine.latencySamples(); }
 

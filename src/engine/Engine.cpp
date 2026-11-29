@@ -72,7 +72,9 @@ void Engine::process(float* main, float* const* own, int n)
         float v[4];
         for (int k = 0; k < 4; ++k) v[k] = rs[k].pop();
         float g = 0;
-        main[i] = out.process(v[OBD] + v[OSD], v[OMetals], v[OCP], &g);
+        float m[4];                            // what reaches main: voices without their own output
+        for (int k = 0; k < 4; ++k) m[k] = own && own[k] ? 0.0f : v[k];
+        main[i] = out.process(m[OBD] + m[OSD], m[OMetals], m[OCP], &g);
         if (own)
             for (int k = 0; k < 4; ++k) if (own[k]) own[k][i] = v[k] * g;
     }
