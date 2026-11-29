@@ -5,6 +5,7 @@ namespace defbox {
 
 bool Engine::prepare(double sr, const Tuning& t, std::string* err)
 {
+    ready = false;
     const double simSr = std::clamp(t.simRate, 96000.0, 192000.0);
     if (!src.prepare(t.parts[Tuning::Sources], err, simSr)) return false;
     if (!bd.prepare("bd", t.parts[Tuning::Bd], err, simSr)) return false;
@@ -21,6 +22,7 @@ bool Engine::prepare(double sr, const Tuning& t, std::string* err)
     for (auto& r : rs) r.prepare(sr, simSr);
     out.prepare(sr);
     queued = accents = 0;
+    ready = true;
     return true;
 }
 
@@ -35,6 +37,12 @@ void Engine::setControls(float balance, float accent, float volume) { out.setCon
 
 void Engine::process(float* main, float* const* own, int n)
 {
+    if (!ready) {                              // never prepared, or the last prepare() failed: silence
+        std::fill(main, main + n, 0.0f);
+        if (own) for (int k = 0; k < 4; ++k) if (own[k]) std::fill(own[k], own[k] + n, 0.0f);
+        queued = 0;
+        return;
+    }
     for (int i = 0; i < n; ++i) {
         for (int q = 0; q < queued; ++q) {
             const auto& p = queue[q];

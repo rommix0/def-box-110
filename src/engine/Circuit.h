@@ -10,6 +10,10 @@ namespace defbox {
 // as 192 kHz (A/B, all six voices; bands to 16 kHz within 0.5 dB) at about 70% of the cost.
 constexpr double kSimRate = 96000.0;
 
+// A netlist value with an optional SPICE suffix in any case: f p n u k meg (a bare m is rejected). false if it
+// doesn't parse. Netlists and the tools share it.
+bool parseValue(const std::string& t, double& v);
+
 // Replaces one part's value at load: R ohms, C farads, Q betaF, D saturation current, INV threshold volts.
 struct PartOverride { std::string name; double value; };
 

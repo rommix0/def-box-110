@@ -30,7 +30,8 @@ struct Tuning {
 // the host rate, then the output stage. No JUCE; no allocation in process().
 class Engine {
 public:
-    // Loads every netlist (allocates). false, with "<circuit>: line N: ..." in *err, if one fails.
+    // Loads every netlist (allocates). false, with "<circuit>: line N: ..." in *err, if one fails; the engine then
+    // plays silence until a prepare() succeeds.
     bool prepare(double sr, const Tuning& t = {}, std::string* err = nullptr);
     bool trigger(uint8_t mask, int offset);    // for the next process(); false when the queue is full
     void setControls(float balance, float accent, float volume);
@@ -49,6 +50,7 @@ private:
     struct Pending { int offset; uint8_t mask; };
     std::array<Pending, kQueue> queue {};
     int queued = 0;
+    bool ready = false;                        // the last prepare() succeeded
     std::array<int, kQueue> accentIn {};       // host samples until a queued accent starts (resampler latency)
     int accents = 0;
     SourcesBlock src;

@@ -426,6 +426,26 @@ TEST(test_engine_rejects_bad_netlist)
     CHECK(err.find("metals") != std::string::npos, "error names the circuit: " + err);
 }
 
+// An engine never prepared, or whose prepare() failed (also after a good one), plays silence and doesn't crash: a
+// plugin's prepareToPlay can't report the failure.
+TEST(test_engine_silent_unless_prepared)
+{
+    std::vector<float> main(512, 1.0f), o0(512, 1.0f);
+    float* own[4] = { o0.data(), nullptr, nullptr, nullptr };
+    Engine fresh;
+    fresh.trigger(0x7F, 0);
+    fresh.process(main.data(), own, 512);
+    CHECK(peakAbs(main) == 0.0f && peakAbs(o0) == 0.0f, "never prepared: silence");
+    auto e = makeEngine(0.5f, 0.5f, 1.0f);
+    Tuning bad;
+    bad.parts[Tuning::Bd] = { { "NOPE", 1.0 } };
+    CHECK(!e.prepare(44100, bad), "the second prepare fails");
+    std::fill(main.begin(), main.end(), 1.0f);
+    e.trigger(0x7F, 0);
+    e.process(main.data(), nullptr, 512);
+    CHECK(peakAbs(main) == 0.0f, "failed prepare: silence");
+}
+
 // Each voice's peak in main at volume 1, balance centre, accent 0 (sets Engine::kVoltsToFloat).
 TEST(test_voice_peaks_print)
 {
@@ -675,6 +695,11 @@ TEST(test_sources_pause)
     const double p = periodMs(y, 3.0);
     std::printf("     resumed: osc1 period %.4f ms\n", p);
     CHECK(std::fabs(p - 0.8974) <= 0.001 * 0.8974, "osc1 period after the pause");
+    b.setPaused(true);
+    b.reset();
+    const long long it1 = b.circuit().iterations();
+    b.step();
+    CHECK(b.circuit().iterations() > it1, "reset() clears the pause");
 }
 
 // The engine pauses the cymbal source while the metals block sleeps: a cymbal long after the last one sounds the same.
@@ -737,6 +762,10 @@ TEST(test_circuit_parse_error)
     CHECK(err.find("line 2") != std::string::npos, "error names the line: " + err);
     Circuit d;
     CHECK(!d.load("R1 a 0 2.2m\n", kSimRate, {}, &err), "bare m suffix rejected (use meg): " + err);
+    double pv = 0;   // the parser netlists and voicesim share: suffixes in any case
+    CHECK(parseValue("10K", pv) && pv == 1e4 && parseValue("2.2MEG", pv) && std::fabs(pv - 2.2e6) < 1e-6
+          && parseValue("4.7n", pv) && std::fabs(pv - 4.7e-9) < 1e-21 && !parseValue("2.2M", pv) && !parseValue("x", pv),
+          "parseValue: SPICE suffixes, any case; a bare m rejected");
     Circuit e;
     CHECK(!e.load("R1 a 0 1k\n", kSimRate, { { "R9", 1.0 } }, &err), "override of a missing part rejected: " + err);
     Circuit f;

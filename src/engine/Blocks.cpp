@@ -20,6 +20,7 @@ bool SourcesBlock::prepare(const std::vector<PartOverride>& ov, std::string* err
 
 void SourcesBlock::reset()
 {
+    paused = false;
     reg = {};
     phase = 0;
     nClocks = 0;

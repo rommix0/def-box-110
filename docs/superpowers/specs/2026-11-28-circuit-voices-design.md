@@ -96,20 +96,22 @@ once the parts are right.
     (about 3 MHz). Its output stays within the rails (soft clip).
   - The supply B1 is an ideal DC source. Its voltage is read from the schematic and
     service manual; the check points give 6 V envelope peaks.
-- **Integration:** trapezoidal rule at a **fixed internal rate of 192 kHz** (designer's
-  call). At 192 kHz the trapezoidal frequency warping is under 1% up to 13 kHz, so the
-  7.2 kHz band-pass and the hat partials sit where the circuit puts them.
+- **Integration:** trapezoidal rule at a **fixed internal rate of 96 kHz** (revised from
+  192 kHz: the user's A/B of all six voices, "Sounds the same"). The trapezoidal frequency
+  warping lowers the 7.2 kHz band-pass 1.8% (0.5% at 192 kHz); the voices were judged by ear
+  at the rate they run at.
   - Trapezoidal integration rings on stiff steps, such as a trigger edge into a small
     capacitor. The builder may damp a step after each discontinuity with backward Euler,
     or switch method, as long as the tests pass.
 - **Newton:** warm-started from the last sample, with a limit on how far each junction
   voltage may move per step. A cap on iterations keeps the time per sample bounded.
   Hitting the cap is counted, and a test fails if it happens in normal renders.
-- **Resampling:** the 192 kHz output of each voice is resampled to the host rate with
+- **Resampling:** the 96 kHz output of each voice is resampled to the host rate with
   one fixed, high-quality low-pass resampler, cutoff about 20 kHz. The same filter is
-  used at every host rate, so every rate sounds the same by construction.
-  - Host triggers are placed on the 192 kHz grid. At a 44.1 kHz host rate that's within
-    5 µs of the requested time.
+  used at every host rate from 44.1 kHz up, so those rates sound the same by construction;
+  under 44.1 kHz the band scales with the host, so nothing aliases.
+  - Host triggers are placed on the 96 kHz grid. At a 44.1 kHz host rate that's within
+    11 µs of the requested time.
   - The resampler is linear-phase, so it delays every voice by a fixed amount (about
     1 ms or less). The engine delays the accent envelope's start by the same amount, so
     accent and hits stay lined up. It exposes the latency in samples, for the plugin
@@ -144,9 +146,9 @@ netlist and solver.
     chooses from A/B/C pattern renders as in piece 1 (designer's call).
 - **Leakage at rest:** a transistor VCA with no envelope can still pass a little source
   signal. If the circuit leaks, the leak stays (it's the circuit), and its level is
-  reported in the first listening round. A block that leaks above -120 dBFS simply never
-  sleeps. The CPU budget's worst case already has every block running, so the budget
-  doesn't change. Tests that expect silence (re-prepare, volume 0 aside) are bounded by
+  reported in the first listening round. Revised: a block sleeps once its outputs stay
+  under -80 dB re 1 V (user's call), so leaks below that are cut; the VCAs leak noise there
+  for seconds. Tests that expect silence (re-prepare, volume 0 aside) are bounded by
   the measured leak plus a margin instead of 1e-4 (designer's call).
 
 ### Special elements
@@ -154,10 +156,10 @@ netlist and solver.
 - **4069 oscillators:**
   - Each one is simulated as its RC timing network around inverter gates, with each gate
     a rail-to-rail switch at Vdd/2 (designer's call).
-  - **Band-limited edges:** at 192 kHz, an oscillator's raw square-wave edges would
-    alias. So each gate's output edge is placed at its exact crossing time, interpolated
-    between samples, and injected band-limited (BLEP), as the noise steps already are in
-    piece 1.
+  - **Exactly timed edges:** an oscillator's raw square-wave edges would alias. As built
+    (BLEP variants left spurs and lost edges), a step in which a gate switches is cut at
+    the crossing, interpolated between samples, so the circuit sees an exactly timed edge
+    and its own filters band-limit it.
   - The period comes out of the RC values. The values are tuned within their tolerance
     (5% C1/C4/C12/C13, the manual's "critical" parts) to the periods measured from the
     recordings: 0.8974, 1.2670 and 3.3417 ms, and about 2.10 ms for oscillator 4.
@@ -193,7 +195,9 @@ netlist and solver.
 - Every value starts at the schematic's. **Tuning moves only:**
   - part values within their tolerance (resistors ±5%, film caps ±5-10%, electrolytics
     ±20%);
-  - transistor parameters within a generic part's datasheet spread (βF 70-400, Is);
+  - transistor parameters within the part's datasheet spread: a generic part's βF 70-400,
+    or the grade the drawing or datasheet names (2SC945K / 2SC1815BL 300-700, 2SC2603F
+    90-800); Is;
   - values the schematic doesn't give (R42; the noise clock's RC, the 4069 oscillators'
     exact C), within a range written next to them.
 - The tuner is the loss of piece 1's `voicefit.py` (1/3-octave spectrum, smoothed
@@ -232,8 +236,8 @@ netlist and solver.
   running), measure, and optimise only if the budget is missed.
 - **Optimisations allowed, roughly in order of payoff:**
   1. **Sleep:** a block that is fully settled (envelope caps discharged, output under
-     -120 dBFS; revised to -80 dB re 1 V, see the budget) stops solving and outputs zero until its next trigger. Sources never
-     sleep, since the oscillators and noise run freely, but they're one block.
+     -120 dBFS; revised to -80 dB re 1 V, see the budget) stops solving and outputs zero until its next trigger. The
+     sources block pauses while the metals block, its only listener, sleeps; its noise register keeps clocking.
   2. **Pre-solve the linear part:** reduce each netlist offline to its non-linear device
      ports. This is the DK-method idea, done automatically from the netlist. Newton then
      works on a few unknowns per transistor instead of every node.
@@ -285,7 +289,8 @@ engine, output stage and tools.
 - **Sources:**
   - Oscillator periods within 0.5% of the target periods.
   - No aliasing: in an oscillators-only render at 44.1 kHz, energy that isn't a partial
-    of the four oscillators stays under -60 dB of the peak.
+    of the four oscillators stays under -60 dB of the peak (revised to -55 dB: -57 at 96 kHz,
+    where the user heard no difference from 192 kHz).
   - The noise bits are the same as `NoiseRegister`'s.
 - **Voices:** the piece-1 checks are kept, as bounds:
   - each voice's smoothed -20 dB decay is within the check-point bounds;
@@ -295,9 +300,10 @@ engine, output stage and tools.
   - the cymbal has a two-stage decay;
   - the clap's burst peaks fall at 0 / 10.9 / 22.0 ms ±1 ms.
 - **Same at every rate:** each voice rendered at 44.1, 48, 96 and 192 kHz, with the same
-  smoothed decay within 2% and the same 1/3-octave spectrum within 0.5 dB up to 18 kHz.
+  smoothed decay within 2% and the same 1/3-octave spectrum within 0.5 dB up to 18 kHz
+  (bands within 60 dB of the loudest).
 - **CPU:** the all-at-once worst case renders at least 10x faster than real time at
-  48 kHz (Release).
+  48 kHz (Release). Revised (user's call): at least 1.2x; an idle engine at least 50x.
   - The test prints its speed and fails under the budget.
   - Each optimisation is null-tested against the reference render, at least 60 dB down.
 - **Engine and output:** the piece-1 tests (balance, accent, volume, own outputs, block
@@ -308,25 +314,25 @@ engine, output stage and tools.
 
 ## Calls made by the designer (open to correction)
 
-- Internal rate fixed at 192 kHz, resampled to the host rate.
+- Internal rate fixed at 192 kHz, resampled to the host rate. Revised to 96 kHz (user's A/B).
 - Blocks cut at one-way points (op-amp outputs, followers, mixing resistors). Inter-voice
   level comes from the circuit through one global scale.
 - Generic transistor and diode models, no junction capacitances. The op-amp has finite
   gain, one pole and rail limits.
-- The 4069 gates are ideal threshold switches with band-limited edges placed between
-  samples.
+- The 4069 gates are ideal threshold switches with edges placed exactly between samples.
 - Netlists are compiled into the binary (that they live in the repo is the user's call).
 - Python drives the C++ solver for tuning; there is no Python twin.
 - The first listening round is untuned: schematic values only. The exception is the
   sources, whose periods are tuned to the recordings first.
-- The trigger pulse width is tunable (0.5-10 ms) as firmware timing; it starts at 1 ms.
+- The trigger pulse width is tunable (0.5-10 ms) as firmware timing; it starts at 1 ms
+  (tuned to 1.33 ms, measured from the kick; the clap's train keeps 1 ms).
 - The inter-voice balance comes from the circuit; A/B/C pattern renders only if it sounds
   wrong.
-- Any leak at rest is kept. Leaking blocks don't sleep.
+- Any leak at rest is kept. Revised: blocks sleep under -80 dB re 1 V (user's call).
 - A linear-phase resampler, with the accent delayed to match. The latency is exposed
   for the plugin piece.
-- CPU budget: 10% of one core in the worst case at 48 kHz. The null-test bar for
-  optimisations is 60 dB.
+- CPU budget: 10% of one core in the worst case at 48 kHz (revised to 1.2x real time, the
+  user's call). The null-test bar for optimisations is 60 dB.
 - The output stage stays behavioural.
 - New branch `circuit` from `voices`.
 

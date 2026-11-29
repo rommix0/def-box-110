@@ -22,7 +22,7 @@ public:
 private:
     static constexpr int kPhases = 256, kRing = 2048;   // ring: the longest filter (22.05 kHz host) plus a pop's pushes
     int taps = 480;                // 480 at 192 kHz
-    std::vector<float> table;      // kernel sampled at kPhases per input sample, kTaps * kPhases + 1 points
+    std::vector<float> table;      // kernel sampled at kPhases per input sample, taps * kPhases + 1 points
     std::vector<float> ring;
     long long outN = 44100, inN = 96000, k = 0, pushed = 0; // host and input rates (Hz, integers), next output, inputs pushed
     long long zeros = 0;           // exact zeros pushed in a row (reset: the ring is silent)

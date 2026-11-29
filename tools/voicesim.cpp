@@ -1,7 +1,7 @@
 // voicesim: renders one voice through the simulated engine, for tools/tune.py.
 //   voicesim <voice> <seconds> <out.wav> [block.PART=value ...] [pulse_ms=x] [cpi2_ms=x] [cpi3_ms=x] [cpii_ms=x] [sim_hz=x]
 // voice: bd sd ch oh cy cp choh (choh = CH and OH on the same step). block: sources bd sdcp metals (sd and cp
-// also name sdcp). Values take SPICE suffixes (f p n u k meg). 44.1 kHz, volume 1, balance centre, accent 0;
+// also name sdcp). Values take SPICE suffixes in any case (f p n u k meg). 44.1 kHz, volume 1, balance centre, accent 0;
 // writes that voice's separate output, resampler delay removed, as a 32-bit float WAV. Exit 1 on bad input.
 #include "Engine.h"
 #include <algorithm>
@@ -15,19 +15,6 @@
 using namespace defbox;
 
 namespace {
-bool parseValue(const std::string& t, double& v)
-{
-    char* end = nullptr;
-    v = std::strtod(t.c_str(), &end);
-    if (end == t.c_str()) return false;
-    const std::string rest = end;
-    if (rest.empty()) return true;
-    if (rest == "f") v *= 1e-15; else if (rest == "p") v *= 1e-12; else if (rest == "n") v *= 1e-9;
-    else if (rest == "u") v *= 1e-6; else if (rest == "k") v *= 1e3; else if (rest == "meg") v *= 1e6;
-    else return false;
-    return true;
-}
-
 void writeWavFloat(const char* path, const std::vector<float>& x, int sr)
 {
     std::ofstream f(path, std::ios::binary);
@@ -49,7 +36,7 @@ int fail(const std::string& why)
 
 int main(int argc, char** argv)
 {
-    if (argc < 4) return fail("usage: voicesim <voice> <seconds> <out.wav> [block.PART=value ...] [pulse_ms=x] [cpi2_ms=x] [cpi3_ms=x] [cpii_ms=x]");
+    if (argc < 4) return fail("usage: voicesim <voice> <seconds> <out.wav> [block.PART=value ...] [pulse_ms=x] [cpi2_ms=x] [cpi3_ms=x] [cpii_ms=x] [sim_hz=x]");
     const std::string voice = argv[1];
     const double seconds = std::atof(argv[2]);
     struct V { const char* name; uint8_t mask; int out; };

@@ -20,24 +20,6 @@ std::string lower(std::string s)
     return s;
 }
 
-bool parseValue(const std::string& t, double& v)
-{
-    const char* p = t.c_str();
-    char* end = nullptr;
-    v = std::strtod(p, &end);
-    if (end == p) return false;
-    const std::string rest = lower(end);
-    if (rest.empty()) return true;
-    if (rest == "f") v *= 1e-15;
-    else if (rest == "p") v *= 1e-12;
-    else if (rest == "n") v *= 1e-9;
-    else if (rest == "u") v *= 1e-6;
-    else if (rest == "k") v *= 1e3;
-    else if (rest == "meg") v *= 1e6;
-    else return false;                       // includes a bare "m": write "meg" or "u"
-    return true;
-}
-
 // SPICE's junction-voltage limiting: big forward steps are taken on a log scale.
 double pnjlim(double vnew, double vold, double vt, double vcrit)
 {
@@ -64,6 +46,24 @@ void limiter(double vp, double lo, double hi, double& f, double& df)
     f = mid + half * (u < 0 ? -1 : 1) * (k + (1 - k) * t);
     df = 1 - t * t;
 }
+}
+
+bool parseValue(const std::string& t, double& v)
+{
+    const char* p = t.c_str();
+    char* end = nullptr;
+    v = std::strtod(p, &end);
+    if (end == p) return false;
+    const std::string rest = lower(end);
+    if (rest.empty()) return true;
+    if (rest == "f") v *= 1e-15;
+    else if (rest == "p") v *= 1e-12;
+    else if (rest == "n") v *= 1e-9;
+    else if (rest == "u") v *= 1e-6;
+    else if (rest == "k") v *= 1e3;
+    else if (rest == "meg") v *= 1e6;
+    else return false;                       // includes a bare "m": write "meg" or "u"
+    return true;
 }
 
 bool Circuit::inLinear(double vp) const

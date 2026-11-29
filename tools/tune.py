@@ -27,8 +27,8 @@ VOICESIM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build
 SECONDS = {"bd": 0.5, "sd": 0.5, "ch": 0.5, "oh": 1.5, "cy": 2.0, "cp": 0.5}
 
 # voice -> [(qualified part, lo, hi), ...]. Filled in after the user's listening round, inside the tolerance
-# rules: resistors +-5%, film caps +-5-10%, electrolytics +-20%, beta 70-400 (or the drawing's grade), values the
-# schematic doesn't give in a range written next to them. Example: "bd": [("bd.Q10", 150, 600)].
+# rules: resistors +-5%, film caps +-5-10%, electrolytics +-20%, beta 70-400 (or the drawing's or datasheet's grade,
+# e.g. 2SC2603F 90-800), values the schematic doesn't give in a range written next to them. Example: "bd": [("bd.Q10", 150, 600)].
 TUNABLE = {}
 
 
