@@ -14,7 +14,8 @@ set(CIRCUITS_CPP ${CMAKE_BINARY_DIR}/gen/Circuits.cpp)
 add_custom_command(OUTPUT ${CIRCUITS_CPP}
     COMMAND ${CMAKE_COMMAND} -DOUT=${CIRCUITS_CPP} "-DFILES=${CIRCUIT_FILES}" -P ${CMAKE_SOURCE_DIR}/cmake/embed_circuits.cmake
     DEPENDS ${CIRCUIT_FILES} ${CMAKE_SOURCE_DIR}/cmake/embed_circuits.cmake
-    COMMENT "Embedding circuit netlists")
+    COMMENT "Embedding circuit netlists"
+    VERBATIM) # quotes the ;-separated file list for the shell (Makefile generators)
 add_library(defbox_engine STATIC ${ENGINE_SOURCES} ${CIRCUITS_CPP})
 target_include_directories(defbox_engine PUBLIC src/engine)
 

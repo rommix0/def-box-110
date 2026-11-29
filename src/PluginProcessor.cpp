@@ -107,7 +107,7 @@ void DefBoxProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (auto pos = head->getPosition()) {
             const auto bpm = pos->getBpm();
             const auto ppq = pos->getPpqPosition();
-            host = { bpm.hasValue() && ppq.hasValue(), pos->getIsPlaying(), ppq.orFallback(0.0), bpm.orFallback(0.0) };
+            host = { bpm.hasValue() && ppq.hasValue(), pos->getIsPlaying(), ppq.orFallback(0.0), bpm.orFallback(0.0), false, 0.0, 0.0 };
             if (const auto loop = pos->getLoopPoints(); loop.hasValue() && pos->getIsLooping()) {
                 host.looping = true;
                 host.loopStart = loop->ppqStart;
