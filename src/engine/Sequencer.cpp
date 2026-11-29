@@ -1,6 +1,7 @@
 #include "Sequencer.h"
 #include "Presets.h"
-#include <cstdio>
+#include <algorithm>
+#include <cmath>
 
 namespace defbox {
 
@@ -117,6 +118,149 @@ bool Sequencer::setDc(int s, int m)
     if (s < 0 || s >= kSongs || m < -1 || m >= kMeasures) return false;
     mem.songs[(size_t)s].dc = m;
     return true;
+}
+
+void Sequencer::setSampleRate(double rate)
+{
+    sr = rate;
+}
+
+void Sequencer::setTempo(double b)
+{
+    b = std::clamp(b, 45.0, 300.0);
+    if (isRunning && nextStep > 0) {
+        // Keep the last fired step where it was; the rest of the bar moves to the new tempo.
+        const double len = barLength(), last = std::min(nextStep, barLength()) - 1;
+        const double anchor = barStart + last * barSamples() / len;
+        bpm = b;
+        barStart = anchor - last * barSamples() / len;
+    } else {
+        bpm = b;
+    }
+}
+
+void Sequencer::setTarget(Play p, bool h)
+{
+    if (isRunning) {
+        pendPlay = p;
+        pendHold = h;
+        targetPend = true;
+        return;
+    }
+    playing = p;
+    hold = h;
+    targetPend = false;
+}
+
+void Sequencer::selectPattern(int p)
+{
+    sel = std::clamp(p, 0, kPatterns - 1);
+}
+
+int Sequencer::playingPattern() const
+{
+    if (isRunning) return barPat;
+    return playing == Play::Song ? measurePattern(songPosition()) : sel;
+}
+
+void Sequencer::selectSong(int s)
+{
+    if (!isRunning) songSel = std::clamp(s, 0, kSongs - 1);
+}
+
+void Sequencer::setSongPosition(int m)
+{
+    if (!isRunning) songPos[(size_t)songSel] = std::clamp(m, 0, kMeasures - 1);
+}
+
+int Sequencer::measurePattern(int m) const
+{
+    const uint8_t p = mem.songs[(size_t)songSel].measures[(size_t)m];
+    return p == kEmptyMeasure ? -1 : p;
+}
+
+void Sequencer::beginBar()
+{
+    nextStep = 0;
+    suppress = 0;
+    barIsSong = playing == Play::Song;
+    barPat = barIsSong ? measurePattern(songPosition()) : sel;
+}
+
+void Sequencer::start()
+{
+    if (hold || isRunning) return;
+    isRunning = true;
+    barStart = (double)now;
+    beginBar();
+}
+
+void Sequencer::stop()
+{
+    isRunning = false;
+    nextStep = 0;
+}
+
+void Sequencer::endBar()
+{
+    barStart += barSamples();
+    const bool wasSong = barIsSong;
+    if (targetPend) {
+        playing = pendPlay;
+        hold = pendHold;
+        targetPend = false;
+        if (hold) { stop(); return; }
+    }
+    if (wasSong && playing == Play::Song) {
+        int& pos = songPos[(size_t)songSel];
+        if (pos == mem.songs[(size_t)songSel].dc) pos = 0;
+        else if (++pos >= kMeasures) { pos = 0; stop(); return; }
+    }
+    beginBar();
+}
+
+int Sequencer::process(int n, const HostTime*, StepEvent* out, int maxOut)
+{
+    auto offsetOf = [&](double t) { return std::max(0, (int)std::ceil(t - (double)now - 1e-9)); };
+    int k = 0;
+    while (isRunning) {
+        const int len = barLength();
+        if (nextStep >= len) {
+            if (offsetOf(barStart + barSamples()) >= n) break;
+            endBar();
+            continue;
+        }
+        const int off = offsetOf(barStart + nextStep * barSamples() / len);
+        if (off >= n) break;
+        if (!(suppress >> nextStep & 1) && k < maxOut)
+            out[k++] = { off, barPat < 0 ? (uint8_t)0 : pattern(barPat).steps[(size_t)nextStep], barPat, nextStep };
+        suppress = (uint16_t)(suppress & ~(1u << nextStep));
+        ++nextStep;
+    }
+    if (!isRunning) freeBeats += n * bpm / 60.0 / sr;
+    now += n;
+    return k;
+}
+
+double Sequencer::stepPosition() const
+{
+    return isRunning ? ((double)now - barStart) / barSamples() * barLength() : 0.0;
+}
+
+void Sequencer::suppressNext(int step)
+{
+    if (step >= 0 && step < 16) suppress = (uint16_t)(suppress | 1u << step);
+}
+
+double Sequencer::beatPhase() const
+{
+    const double q = isRunning ? ((double)now - barStart) / (barSamples() / 4.0) : freeBeats;
+    return q - std::floor(q);
+}
+
+bool Sequencer::barFirstBeat() const
+{
+    return isRunning && (double)now - barStart < barSamples() / 4.0;
 }
 
 } // namespace defbox
