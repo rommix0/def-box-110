@@ -352,6 +352,19 @@ int main()
         CHECK(renderPeak(p, 8, midi) > 0.005f, "still sounds at 96 kHz");
     }
 
+    // zero_sample_block_keeps_keys: a host may call processBlock with 0 samples; queued keys and MIDI wait
+    {
+        DefBoxProcessor p;
+        p.prepareToPlay(44100, 512);
+        setChoice(p, "seqmode", 0);
+        keys(p, { { Key::Shift, true }, { Key::N4, true }, { Key::N4, false }, { Key::Shift, false } });
+        juce::AudioBuffer<float> empty(2, 0);
+        juce::MidiBuffer midi;
+        p.processBlock(empty, midi);
+        renderPeak(p, 1);
+        CHECK(p.display().mode == Mode::StepWrite, "keys queued before a 0-sample block still arrive");
+    }
+
     // editor_keys: the panel's keys reach the machine; sticky SHIFT works
     {
         DefBoxProcessor p;

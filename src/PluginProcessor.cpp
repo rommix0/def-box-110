@@ -74,6 +74,10 @@ void DefBoxProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
+    if (n == 0) {                                      // a host's parameter flush: queued keys and MIDI wait for audio
+        midi.clear();
+        return;
+    }
 
     // The panel's key events, all at the block's start.
     int nKeys = 0;
