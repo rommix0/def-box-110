@@ -265,6 +265,21 @@ accept the set.
 - The display model in each mode matches what the manual shows.
 - The presets: by ear, from the renders.
 
+## Calls made during the build (2026-11-28)
+
+- **Display and save handoff:** a triple buffer rather than a double buffer: the lock-free form in which the
+  reader never sees a half-written copy.
+- **Taps:** a tap writes at the nearest step and leaves only its own hits out of that step's next firing this
+  bar, so it is heard once and the step's other instruments still play. A tap that rounds past the last step
+  lands on step 1 of the next bar and may sound twice there (rare; left as is).
+- **Song position** can move while SONG WRITE loops the selected pattern (ENTER works while it plays); it is
+  fixed only while a song plays on the own clock. Under HOST the song toggle applies from the next bar.
+- **HOST losing its position mid-play** (an invalid block): the sequencer carries on on its own clock, at the
+  tempo knob's BPM, from the same place in the bar, and picks the DAW up again on the next valid block without
+  playing a step twice.
+- **STEP WRITE** starts on the BD row.
+- **Bank and number keys:** BANK changes only the bank shown; the selection changes when a number key is pressed.
+
 ## Left to the builder
 
 - Internal structure of the classes beyond the interfaces named here; the exact `KeyEvent` and
