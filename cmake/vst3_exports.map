@@ -1,0 +1,6 @@
+/* Linux VST3: export only the entry points a host looks up. Everything else stays inside the
+   plugin, including the built-in C++ runtime and WebP, so the DAW's own copies can't stand in. */
+{
+    global: GetPluginFactory; ModuleEntry; ModuleExit;
+    local: *;
+};

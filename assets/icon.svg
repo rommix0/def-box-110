@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Def Box 55 app icon, used at 48 and 256 px: the panel as a face (brow, two knob eyes, LED mouth).
+     Declared 512 px wide: JUCE sizes an icon by its shapes' extent, which must reach 256 px. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+  <rect x="7.25" y="7.25" width="241.5" height="241.5" rx="46.5" fill="#26262a" stroke="#3a3a40" stroke-width="2.5"/>
+  <rect x="37.5" y="62.5" width="181" height="10" fill="#e8742a"/>
+  <circle cx="82.5" cy="140" r="41" fill="#3a3a40"/>
+  <circle cx="82.5" cy="140" r="37.5" fill="#0d0d0e"/>
+  <line x1="88.53" y1="132.82" x2="102.99" y2="115.58" stroke="#e23b2b" stroke-width="7.5"/>
+  <circle cx="175" cy="140" r="41" fill="#3a3a40"/>
+  <circle cx="175" cy="140" r="37.5" fill="#0d0d0e"/>
+  <line x1="173.37" y1="130.77" x2="169.47" y2="108.61" stroke="#e23b2b" stroke-width="7.5"/>
+  <circle cx="128" cy="208" r="16.75" fill="none" stroke="#ff3b1f" stroke-opacity="0.35" stroke-width="2.5"/>
+  <circle cx="128" cy="208" r="10.5" fill="#ff3b1f"/>
+</svg>

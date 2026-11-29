@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Def Box 55 app icon, used at 16 and 32 px: the same face, bolder (no rims, thick pointers, big LED). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <rect x="0.625" y="0.625" width="30.75" height="30.75" rx="4.7" fill="#26262a" stroke="#4a4a52" stroke-width="1.25"/>
+  <rect x="3.75" y="5.9" width="24.5" height="3.1" fill="#e8742a"/>
+  <circle cx="9.375" cy="16.25" r="6.25" fill="#0b0b0c"/>
+  <line x1="9.777" y1="15.771" x2="12.991" y2="11.941" stroke="#e23b2b" stroke-width="3.44"/>
+  <circle cx="22.625" cy="16.25" r="6.25" fill="#0b0b0c"/>
+  <line x1="22.411" y1="15.663" x2="20.701" y2="10.964" stroke="#e23b2b" stroke-width="3.44"/>
+  <circle cx="16" cy="26.25" r="2.5" fill="#ff3b1f"/>
+</svg>

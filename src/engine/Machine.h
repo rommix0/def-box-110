@@ -49,6 +49,7 @@ public:
     bool playHit(uint8_t hits, int offset) { return engine.trigger(hits, offset); }
     const Fired* lastHits(int& count) const { count = nFired; return fired.data(); } // what the last process() sent
     int latencySamples() const { return engine.latencySamples(); }
+    Mode mode() const { return keys.mode(); }    // audio thread (other threads: display().mode)
 
     Display display() const { return displays.read(); } // any thread: the last published display
     // Any thread: the memory last published, or a load not yet applied (so a save right after a load keeps it).
