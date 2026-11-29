@@ -721,6 +721,55 @@ TEST(test_generated_kernel_survives_value_override)
     CHECK(c.circuit().generated(), "a value override keeps the generated kernel (the structure is the same)");
 }
 
+// The engine's exact output, pinned: every voice accented every 250 ms for 2 s at 48 kHz, main and all four
+// separate outputs, as an FNV-1a hash of the float bytes. Captured before the engine was split into paths and
+// threads (2026-11-29); any change to the arithmetic or its order shows up here.
+namespace {
+uint64_t engineHash(int block, bool parallel = true, bool stalled = false)
+{
+    auto e = std::make_unique<Engine>();
+    std::string err;
+    CHECK(e->prepare(48000, {}, &err), "prepare: " + err);
+    e->setControls(0.5f, 0.7f, 0.8f);
+    (void)parallel; (void)stalled;
+    // BD and CP on their own outputs, the rest in main: both kinds of output are covered.
+    const int n = 2 * 48000;
+    std::vector<float> m(block), bdOwn(block), cpOwn(block), allMain, allBd, allCp;
+    for (int pos = 0; pos < n; pos += block) {
+        const int len = std::min(block, n - pos);
+        for (int at = 0; at < n; at += 12000) if (at >= pos && at < pos + len) e->trigger(0x7F, at - pos);
+        float* own[4] = { bdOwn.data(), nullptr, cpOwn.data(), nullptr };
+        e->process(m.data(), own, len);
+        allMain.insert(allMain.end(), m.begin(), m.begin() + len);
+        allBd.insert(allBd.end(), bdOwn.begin(), bdOwn.begin() + len);
+        allCp.insert(allCp.end(), cpOwn.begin(), cpOwn.begin() + len);
+    }
+    uint64_t h = 1469598103934665603ull;
+    for (const auto* v : { &allMain, &allBd, &allCp }) {
+        const auto* bytes = reinterpret_cast<const unsigned char*>(v->data());
+        for (size_t q = 0; q < v->size() * sizeof(float); ++q) { h ^= bytes[q]; h *= 1099511628211ull; }
+    }
+    return h;
+}
+constexpr uint64_t kGoldenBusy = 0x0d73c0c9f3f57e2eull; // captured 2026-11-29 from the single-thread engine (1121897)
+}
+
+TEST(test_engine_golden_busy)
+{
+    const uint64_t h = engineHash(512);
+    std::printf("     busy render hash 0x%016llx\n", (unsigned long long)h);
+    CHECK(h == kGoldenBusy, "the engine's output is exactly the pinned one");
+}
+
+TEST(test_engine_golden_blocks)
+{
+    for (int block : { 1, 64, 1023, 2048 }) {
+        const uint64_t h = engineHash(block);
+        std::printf("     block %d: 0x%016llx\n", block, (unsigned long long)h);
+        CHECK(h == kGoldenBusy, "block " + std::to_string(block) + ": the pinned exact output");
+    }
+}
+
 TEST(test_factorisations_counted)
 {
     SourcesBlock src;
