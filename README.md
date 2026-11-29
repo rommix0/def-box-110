@@ -93,7 +93,7 @@ Def Box 110 has a stereo main output plus four extra stereo outputs: BD, SD, CP 
 
 ## Known limits
 
-The voices are full circuit simulations, and they are heavy. On the development PC (48 kHz, 512-sample buffers) preset C1 renders at about 1.65× real time, so it uses about 60% of one core. The heaviest case, all six voices accented on every beat so no circuit ever settles, runs at about 1.2×: it plays, with little headroom. Very small buffers or a slower PC may crackle on busy patterns.
+The voices are full circuit simulations, and they are heavy, so Def Box 110 uses two CPU cores: the snare/clap circuit runs on a worker thread beside the audio thread (the output is identical either way). On the development PC (48 kHz, 512-sample buffers) preset C1 renders at about 2.6× real time and the heaviest case, all six voices accented on every beat so no circuit ever settles, at about 2.2×. Very small buffers, a single-core machine or a much slower PC may still crackle on busy patterns.
 
 ## Install
 

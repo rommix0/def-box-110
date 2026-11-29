@@ -74,3 +74,16 @@ simulation rate), so a second copy, started together with the first, gives exact
 ## Done
 
 Identical output; busy case and preset C1 measured faster than today; user tries it in FL Studio.
+
+## Results (2026-11-29)
+
+- Output bit-identical: a golden hash of the busy render (main plus BD and CP on their own outputs), captured before
+  the split, matches with the worker on, off and stalled, at block sizes 1, 64, 512, 1023 and 2048; 20 consecutive
+  runs of the worker tests pass with no hang.
+- Speed (Windows, 48 kHz, 512-sample blocks): busy engine case 1.14x -> **2.2x**; processor: every voice every 250 ms
+  1.2x -> **2.26x**, preset C1 1.62x -> **2.58x**, single hits 8.3x -> 11.2x; idle tail 474x (the worker sleeps).
+- Metals on a third core: not needed. The two paths are balanced (one core 5.27 s, two cores 2.72 s for the busy
+  6 s), so the snare path's half stays the wall time.
+- Calls made: a counting semaphore (a wake-up left by a job the audio thread takes back must not overflow a binary
+  one); the snare path renders in chunks of 512 host samples; guards at about 70-75% of the measured numbers.
+

@@ -527,8 +527,8 @@ TEST(test_cpu_budget)
 #endif
 }
 
-// The busy case: every voice, accented, every 250 ms, so no block ever settles. The goal was 2x; the user stopped
-// at about 1.15x here (2026-11-28: "Stop, I'll try it"), so this guards real time.
+// The busy case: every voice, accented, every 250 ms, so no block ever settles. Goal 2x: reached with the snare
+// circuit on a second core (2.2x measured, 2026-11-29); guarded at 1.6x so a busy PC doesn't fail it.
 TEST(test_cpu_busy)
 {
 #ifdef _DEBUG
@@ -538,7 +538,7 @@ TEST(test_cpu_busy)
     for (int at = 0; at < 6 * 48000; at += 12000) hits.push_back({ at, 0x7F });
     const double secs = 6.0, t = renderTime(hits, secs);
     std::printf("     cpu, every voice every 250 ms: %.1f s of audio in %.2f s: %.2fx real time\n", secs, t, secs / t);
-    CHECK(secs / t >= 1.0, "every voice every 250 ms in real time");
+    CHECK(secs / t >= 1.6, "every voice every 250 ms at 1.6x real time or better");
 #endif
 }
 

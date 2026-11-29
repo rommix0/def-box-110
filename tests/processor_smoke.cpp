@@ -466,13 +466,14 @@ int main()
             std::printf("cpu, %s: %.2fx real time\n", what, factor);
             return factor;
         };
-        // Measured on the reference PC after the speed-up: 8.3x, 1.65x, 1.2x. Guarded with room for a busy machine.
+        // Measured on the reference PC with the snare circuit on a second core: 11.2x, 2.6x, 2.3x. Guarded with room for
+        // a busy machine.
         const double once = measure("every voice once, tails decay (piece 1's case)", 2, false, 0, true);
         const double preset = measure("preset C1 playing", 0, true, 0, false);
         const double busy = measure("every voice retriggered every 250 ms (nothing sleeps)", 2, false, 12000, false);
-        CHECK(once >= 4.0, "piece 1's case at 4x real time or better");
-        CHECK(preset >= 1.3, "preset C1 at 1.3x real time or better");
-        CHECK(busy >= 1.0, "every voice every 250 ms in real time");
+        CHECK(once >= 6.0, "piece 1's case at 6x real time or better");
+        CHECK(preset >= 1.8, "preset C1 at 1.8x real time or better");
+        CHECK(busy >= 1.6, "every voice every 250 ms at 1.6x real time or better");
     }
 
     if (failures == 0) std::printf("ALL PASS\n");
