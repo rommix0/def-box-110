@@ -527,6 +527,21 @@ TEST(test_cpu_budget)
 #endif
 }
 
+// The busy case: every voice, accented, every 250 ms, so no block ever settles. At least 2x real time (user,
+// 2026-11-28: "that sounds about right").
+TEST(test_cpu_busy)
+{
+#ifdef _DEBUG
+    std::printf("     (skipped in a Debug build)\n");
+#else
+    std::vector<TimedHit> hits;
+    for (int at = 0; at < 6 * 48000; at += 12000) hits.push_back({ at, 0x7F });
+    const double secs = 6.0, t = renderTime(hits, secs);
+    std::printf("     cpu, every voice every 250 ms: %.1f s of audio in %.2f s: %.2fx real time\n", secs, t, secs / t);
+    CHECK(secs / t >= 2.0, "every voice every 250 ms at 2x real time");
+#endif
+}
+
 // A decayed open hat and cymbal tail: by 8 s every block sleeps (under -80 dB, so denormal levels never reach the
 // solver) and the cymbal source is paused. An idle engine costs next to nothing: at least 50x real time.
 TEST(test_cpu_silence_tail)
@@ -593,6 +608,52 @@ TEST(test_optimised_matches_reference)
     std::printf("     sources: hat %.1f dB over 20 ms; osc1 period %.6f vs %.6f ms\n", db, pb, pa);
     CHECK(db <= -60.0, "sources within -60 dB over 20 ms");
     CHECK(std::fabs(pa - pb) <= 1e-5 * pa, "oscillator period unchanged (1e-5)");
+}
+
+// As above, with each voice retriggered every 250 ms while its last hit still rings.
+TEST(test_optimised_matches_reference_busy)
+{
+    struct V { const char* name; const char* circuit; const char* line; bool second; };
+    const V v[] = { { "bd", "bd", "BD", false }, { "sd", "sdcp", "SD", false }, { "ch", "metals", "CH", false },
+                    { "oh", "metals", "OH", false }, { "cy", "metals", "CY", false }, { "cp", "sdcp", "CP", true } };
+    const int every = (int)(0.25 * kSimRate);
+    for (const auto& x : v) {
+        SourcesBlock src;
+        src.prepare();
+        src.setReference(true);
+        VoiceBlock a, b;
+        a.prepare(x.circuit);
+        a.setReference(true);
+        b.prepare(x.circuit);
+        const int n = (int)(1.0 * kSimRate);
+        double d = 0, pk = 0;
+        for (int i = 0; i < n; ++i) {
+            if (i % every == 0) {
+                if (std::string(x.line) == "CP") { fireClap(a, ClapTiming {}); fireClap(b, ClapTiming {}); }
+                else { a.fire(a.line(x.line)); b.fire(b.line(x.line)); }
+            }
+            src.step();
+            const double ia = a.step(src), ib = b.step(src);
+            const double ya = x.second ? a.out2() : ia, yb = x.second ? b.out2() : ib;
+            d = std::max(d, std::fabs(ya - yb));
+            pk = std::max(pk, std::fabs(ya));
+        }
+        const double db = 20 * std::log10(d / pk + 1e-30);
+        std::printf("     %s busy: optimised vs reference %.1f dB (same source)\n", x.name, db);
+        CHECK(db <= -60.0, std::string(x.name) + " busy within -60 dB of the reference");
+    }
+}
+
+TEST(test_factorisations_counted)
+{
+    SourcesBlock src;
+    src.prepare();
+    VoiceBlock b;
+    b.prepare("sdcp");
+    b.fire(b.line("SD"));
+    for (int i = 0; i < 1000; ++i) { src.step(); b.step(src); }
+    CHECK(b.circuit().factorisations() > 0 && b.circuit().factorisations() <= b.circuit().iterations(),
+          "factorisations counted: " + std::to_string(b.circuit().factorisations()) + " of " + std::to_string(b.circuit().iterations()));
 }
 
 // Each block stops solving once a hit's tail is under -80 dB re 1 V (the voltage-controlled amplifiers leak noise

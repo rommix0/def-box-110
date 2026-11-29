@@ -53,6 +53,7 @@ public:
     bool dcConverged() const { return dcOk; }
     long long iterations() const { return nIter; }
     long long capHits() const { return nCap; }
+    long long factorisations() const { return nFact; } // matrix factorisations (dense or sparse)
     int nodeCount() const { return (int)nodeNames.size(); }
     // true: always the dense solver with partial pivoting (null tests for the sparse one).
     void setReference(bool r) { reference = r; }
@@ -111,7 +112,7 @@ private:
     std::vector<int> resetOff;
     std::vector<double> resetVal, ys, pinv;   // pinv: each pivot's reciprocal
     bool dcOk = false;
-    long long nIter = 0, nCap = 0;
+    long long nIter = 0, nCap = 0, nFact = 0;
 };
 
 } // namespace defbox

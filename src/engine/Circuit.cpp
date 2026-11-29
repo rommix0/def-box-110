@@ -334,6 +334,7 @@ void Circuit::assemble(bool dc, bool sparse)
 
 bool Circuit::luSolve()
 {
+    ++nFact;
     for (int k = 0; k < m; ++k) {
         int p = k;
         double best = std::fabs(a[(size_t)k * m + k]);
@@ -442,6 +443,7 @@ void Circuit::buildSparse()
 
 bool Circuit::sparseSolve()
 {
+    ++nFact;
     for (int k = 0; k < m; ++k) {
         const double p = a[pivOff[k]];
         const int u0 = uBegin[k], nu = uBegin[k + 1] - u0;
