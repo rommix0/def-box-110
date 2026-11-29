@@ -1,6 +1,6 @@
 # Def Box 110: faster circuit voices (short design)
 
-Date: 2026-11-28. Status: draft, for the user's approval.
+Date: 2026-11-28. Status: approved by the user 2026-11-28.
 
 ## Intent
 
