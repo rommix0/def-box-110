@@ -64,9 +64,9 @@ public:
     void selectPattern(int p);                   // stopped: now; running: at the next bar line
     int selectedPattern() const { return sel; }  // the latest selection, pending or not
     int playingPattern() const;                  // what the current bar plays; -1 for a song measure never written
-    void selectSong(int s);                      // stopped only
+    void selectSong(int s);                      // ignored while running on the own clock
     int selectedSong() const { return songSel; }
-    void setSongPosition(int m);                 // 0..127, per song; stopped only
+    void setSongPosition(int m);                 // 0..127, per song; ignored while a song plays on the own clock
     int songPosition() const { return songPos[(size_t)songSel]; } // while running: the measure playing
     void start();                                // ignored when holding, under OFF, or while the DAW drives it
     void stop();                                 // ignored while the DAW drives it; the song position stays
@@ -75,7 +75,8 @@ public:
     // Fires the steps in [0, n) at sample offsets. host may be nullptr. Returns the number written to out.
     int process(int n, const HostTime* host, StepEvent* out, int maxOut);
     double stepPosition() const;                 // running: fractional 0-based step in the bar
-    void suppressNext(int step);                 // the next firing of this step in the current bar is skipped
+    // The next firing of this step in the current bar leaves out these hits (all: the step doesn't fire).
+    void suppressNext(int step, uint8_t hits = 0x7F);
     double beatPhase() const;                    // 0..1 within the quarter note; runs at the tempo even when stopped
     bool barFirstBeat() const;                   // running and inside the bar's first quarter note
 
@@ -91,6 +92,7 @@ private:
     int processHost(int n, const HostTime& h, StepEvent* out, int maxOut);
     int syncSegment(int n, double ppqStart, double pps, StepEvent* out, int maxOut);
     void hostBar(long long b);                   // enter bar b under HOST: pending changes, then barPat
+    bool fire(int off, StepEvent* out, int& k, int maxOut); // the next step: suppression, then out
 
     Memory mem;
     double sr = 48000.0, bpm = 120.0;
@@ -103,7 +105,7 @@ private:
     long long now = 0;                           // samples processed so far
     double barStart = 0.0;                       // absolute sample time of the current bar's start
     int barPat = 0, nextStep = 0;
-    uint16_t suppress = 0;
+    std::array<uint8_t, 16> suppressed{};        // hits left out of each step's next firing in this bar
     double freeBeats = 0.0;                      // quarter notes counted while stopped
     // HOST: bars are counted from song position 0. As in Def Box 55, while playback continues (position within half
     // a step of where the last block ended) it carries on from the next unplayed step; otherwise it re-derives.

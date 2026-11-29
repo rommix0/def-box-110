@@ -165,12 +165,12 @@ int Sequencer::playingPattern() const
 
 void Sequencer::selectSong(int s)
 {
-    if (!isRunning) songSel = std::clamp(s, 0, kSongs - 1);
+    if (!isRunning || hostDriven) songSel = std::clamp(s, 0, kSongs - 1); // under HOST: from the next bar
 }
 
 void Sequencer::setSongPosition(int m)
 {
-    if (!isRunning) songPos[(size_t)songSel] = std::clamp(m, 0, kMeasures - 1);
+    if (!isRunning || !barIsSong || hostDriven) songPos[(size_t)songSel] = std::clamp(m, 0, kMeasures - 1);
 }
 
 int Sequencer::measurePattern(int m) const
@@ -182,7 +182,7 @@ int Sequencer::measurePattern(int m) const
 void Sequencer::beginBar()
 {
     nextStep = 0;
-    suppress = 0;
+    suppressed = {};
     barIsSong = playing == Play::Song;
     barPat = barIsSong ? measurePattern(songPosition()) : sel;
 }
@@ -271,12 +271,7 @@ int Sequencer::processInt(int n, StepEvent* out, int maxOut)
         }
         const int off = offsetOf(barStart + nextStep * barSamples() / len);
         if (off >= n) break;
-        if (!(suppress >> nextStep & 1) && k < maxOut)
-            out[k++] = { off, barPat < 0 ? (uint8_t)0 : pattern(barPat).steps[(size_t)nextStep], barPat, nextStep };
-        suppress = (uint16_t)(suppress & ~(1u << nextStep));
-        lastBar = barIndex;
-        lastStep = nextStep;
-        ++nextStep;
+        fire(off, out, k, maxOut);
     }
     if (!isRunning) freeBeats += n * bpm / 60.0 / sr;
     now += n;
@@ -311,7 +306,7 @@ void Sequencer::hostBar(long long b)
 {
     barIndex = b;
     nextStep = 0;
-    suppress = 0;
+    suppressed = {};
     if (targetPend) {
         playing = pendPlay;
         hold = pendHold;
@@ -352,13 +347,8 @@ int Sequencer::syncSegment(int n, double p0, double pps, StepEvent* out, int max
             off = 0;                             // continuing: a step the host's position skipped plays now
         }
         if (off >= n) break;
-        const bool repeat = barIndex == lastBar && nextStep == lastStep;
-        if (!repeat && !(suppress >> nextStep & 1) && k < maxOut)
-            out[k++] = { off, barPat < 0 ? (uint8_t)0 : pattern(barPat).steps[(size_t)nextStep], barPat, nextStep };
-        suppress = (uint16_t)(suppress & ~(1u << nextStep));
-        lastBar = barIndex;
-        lastStep = nextStep;
-        ++nextStep;
+        if (barIndex == lastBar && nextStep == lastStep) ++nextStep; // never the same step twice in a row
+        else fire(off, out, k, maxOut);
     }
     expectedPpq = p0 + n * pps;
     syncCont = true;
@@ -372,9 +362,24 @@ double Sequencer::stepPosition() const
     return ((double)now - barStart) / barSamples() * barLength();
 }
 
-void Sequencer::suppressNext(int step)
+void Sequencer::suppressNext(int step, uint8_t hits)
 {
-    if (step >= 0 && step < 16) suppress = (uint16_t)(suppress | 1u << step);
+    if (step >= 0 && step < 16) suppressed[(size_t)step] |= hits;
+}
+
+bool Sequencer::fire(int off, StepEvent* out, int& k, int maxOut)
+{
+    const size_t i = (size_t)nextStep;
+    const uint8_t all = barPat < 0 ? (uint8_t)0 : pattern(barPat).steps[i];
+    const uint8_t hits = (uint8_t)(all & ~suppressed[i]);
+    const bool skip = suppressed[i] != 0 && hits == 0;
+    suppressed[i] = 0;
+    lastBar = barIndex;
+    lastStep = nextStep;
+    ++nextStep;
+    if (skip || k >= maxOut) return false;
+    out[k++] = { off, hits, barPat, (int)i };
+    return true;
 }
 
 double Sequencer::beatPhase() const

@@ -46,6 +46,10 @@ private:
     void sync();                                  // commits a mode that was waiting for the bar line
     uint8_t live(uint8_t hit) const;              // a live hit, accented while ACCENT is held
     uint8_t keyDown(Key k);
+    void keyUp(Key k);
+    void tapWrite(uint8_t hit);                   // TAP WRITE: at the nearest step of the pattern playing
+    void songKey(Key k);                          // SONG WRITE: ENTER, D.C., MEASURE DOWN / UP
+    void moveMeasure(int d);
 
     Sequencer& seq;
     double sr = 48000.0;
@@ -55,6 +59,8 @@ private:
     int bank = 2;                                 // the bank the BANK key shows
     uint8_t writeRow = HBD, bottomSel = HAC;      // STEP WRITE's row; the last of AC/CY/CP selected
     int cursor = 0;
+    uint8_t numbersDeferred = 0, numbersUsed = 0; // TAP WRITE while running: number keys select on release
+    int ffSamples = 0;                            // MEASURE UP + DOWN held: samples towards the next measure
 };
 
 } // namespace defbox

@@ -799,3 +799,231 @@ TEST(sq_keys_bank_cycle)
     press(k, Key::N3);
     CHECK(s.selectedPattern() == 26 && k.display().number == 3, "D3");
 }
+
+// ---------------------------------------------------------------- Task 5: tap write, song write, song play
+namespace {
+// Runs the sequencer with the keys layer between, as Machine will: onStep on every step, then advance.
+std::vector<Ev> runKeys(Sequencer& s, Keys& k, long long& now, long long samples, int block = 512)
+{
+    std::vector<Ev> v;
+    StepEvent buf[64];
+    for (long long done = 0; done < samples;) {
+        const int n = (int)std::min<long long>(block, samples - done);
+        const int c = s.process(n, nullptr, buf, 64);
+        for (int i = 0; i < c; ++i) {
+            k.onStep(buf[i]);
+            v.push_back({ now + buf[i].offset, buf[i].hits, buf[i].pattern, buf[i].step });
+        }
+        k.advance(n);
+        now += n;
+        done += n;
+    }
+    return v;
+}
+
+// TAP WRITE on pattern A1 (index 0), own clock at 120 BPM, running from sample 0.
+Sequencer tapSeq()
+{
+    Sequencer s;
+    s.setClock(Clock::Int);
+    s.setSampleRate(48000);
+    s.setTempo(120);
+    return s;
+}
+
+void tapSetup(Sequencer& s, Keys& k)
+{
+    shifted(k, Key::N5);
+    press(k, Key::Bank); press(k, Key::Bank);
+    press(k, Key::N1);
+    press(k, Key::Start);
+}
+} // namespace
+
+TEST(sq_keys_tap_write_rounds)
+{
+    auto s = tapSeq();
+    Keys k(s);
+    tapSetup(s, k);
+    s.setStep(0, 3, HSD, true);
+    long long now = 0;
+    runKeys(s, k, now, 13800);                  // 0.3 of a step after step 2 (12000)
+    CHECK(press(k, Key::BD) == HBD, "the tap sounds");
+    CHECK(s.pattern(0).steps[2] == HBD, "rounded back to step 3");
+    runKeys(s, k, now, 16200 - 13800);          // 0.7 of a step after step 2
+    press(k, Key::BD);
+    CHECK(s.pattern(0).steps[3] == (HSD | HBD), "rounded forward to step 4");
+    const auto v = runKeys(s, k, now, 96000 - 16200 + 100);
+    bool sawStep3 = false;
+    for (const auto& e : v)
+        if (e.step == 3 && e.at < 96000) { sawStep3 = true; CHECK(e.hits == HSD, "step 4 plays its snare, not the tapped kick again"); }
+    CHECK(sawStep3, "step 4 still fires");
+    const auto w = runKeys(s, k, now, 24000);
+    CHECK(std::any_of(w.begin(), w.end(), [](const Ev& e) { return e.step == 3 && e.hits == (HSD | HBD); }), "both next bar");
+}
+
+TEST(sq_keys_tap_accent)
+{
+    auto s = tapSeq();
+    Keys k(s);
+    tapSetup(s, k);
+    long long now = 0;
+    runKeys(s, k, now, 6000 * 5 + 100);         // just after step 6
+    k.handle({ 0, Key::Accent, true });
+    CHECK(press(k, Key::SD) == (HSD | HAC), "an accented live hit");
+    k.handle({ 0, Key::Accent, false });
+    CHECK(s.pattern(0).steps[5] == (HSD | HAC), "written with its accent");
+    runKeys(s, k, now, 12000);                  // just after step 8
+    CHECK(press(k, Key::Accent) == 0 && s.pattern(0).steps[7] == HAC, "ACCENT alone writes an accent, sounds nothing");
+}
+
+TEST(sq_keys_tap_preset_refused)
+{
+    auto s = tapSeq();
+    Keys k(s);
+    shifted(k, Key::N5);
+    press(k, Key::N1);                          // C1
+    press(k, Key::Start);
+    long long now = 0;
+    runKeys(s, k, now, 6100);
+    const Pattern before = s.pattern(16);
+    CHECK(press(k, Key::CY) == HCY && s.pattern(16).steps == before.steps, "the tap sounds; the preset is unchanged");
+}
+
+TEST(sq_keys_tap_hold7_erase)
+{
+    auto s = tapSeq();
+    Keys k(s);
+    fill(s, 0, HBD);
+    s.setStep(0, 3, HSD, true);
+    tapSetup(s, k);
+    long long now = 0;
+    runKeys(s, k, now, 1000);                   // step 1 played
+    k.handle({ 0, Key::N7, true });
+    CHECK(k.handle({ 0, Key::BD, true }) == 0, "erasing doesn't sound");
+    const auto v = runKeys(s, k, now, 30000);   // steps 2-6
+    k.handle({ 0, Key::BD, false });
+    k.handle({ 0, Key::N7, false });
+    for (int i = 0; i < 16; ++i)
+        CHECK((s.pattern(0).steps[(size_t)i] & HBD) == (i >= 1 && i <= 5 ? 0 : HBD), "step " + std::to_string(i));
+    CHECK(s.pattern(0).steps[3] == HSD, "other rows stay");
+    for (const auto& e : v) CHECK((e.hits & HBD) == 0, "the erased kicks don't sound");
+    CHECK(s.selectedPattern() == 0, "releasing 7 after erasing doesn't select pattern 7");
+}
+
+TEST(sq_keys_number_release_select)
+{
+    auto s = tapSeq();
+    Keys k(s);
+    tapSetup(s, k);
+    long long now = 0;
+    runKeys(s, k, now, 10000);
+    k.handle({ 0, Key::N3, true });
+    CHECK(s.selectedPattern() == 0, "not on the press");
+    k.handle({ 0, Key::N3, false });
+    CHECK(s.selectedPattern() == 2 && s.playingPattern() == 0, "on the release, played from the bar line");
+}
+
+TEST(sq_keys_manual_song_write)
+{
+    Sequencer s;
+    s.setClock(Clock::Int);
+    Keys k(s);
+    shifted(k, Key::N3);                        // SONG WRITE
+    shifted(k, Key::N8);                        // MEASURE RESET
+    press(k, Key::Bank); press(k, Key::Bank);
+    press(k, Key::N1); press(k, Key::OH);       // A1, ENTER
+    press(k, Key::N2); press(k, Key::OH);       // A2, ENTER
+    press(k, Key::N3); press(k, Key::CH); press(k, Key::OH); // A3, D.C., ENTER
+    const Song& song = s.song(0);
+    CHECK(song.measures[0] == 0 && song.measures[1] == 1 && song.measures[2] == 2 && song.measures[3] == kEmptyMeasure, "measures");
+    CHECK(song.dc == 2 && s.songPosition() == 3 && k.display().measure == 4, "D.C. on measure 3, now at measure 4");
+}
+
+TEST(sq_keys_manual_song_play)
+{
+    Sequencer s;
+    s.setClock(Clock::Int);
+    s.setSampleRate(48000);
+    s.setTempo(120);
+    Keys k(s);
+    shifted(k, Key::N3);
+    press(k, Key::Bank); press(k, Key::Bank);
+    press(k, Key::N1); press(k, Key::OH);
+    press(k, Key::N2); press(k, Key::OH);
+    press(k, Key::N3); press(k, Key::CH); press(k, Key::OH);
+    shifted(k, Key::N1);                        // SONG PLAY
+    shifted(k, Key::N8);
+    press(k, Key::Start);
+    long long now = 0;
+    const auto v = runKeys(s, k, now, 4 * 96000);
+    std::vector<int> bars;
+    for (const auto& e : v) if (e.step == 0) bars.push_back(e.pattern);
+    CHECK((bars == std::vector<int>{ 0, 1, 2, 0 }), "the song loops at its D.C.");
+}
+
+TEST(sq_keys_measure_up_down)
+{
+    Sequencer s;
+    Keys k(s);
+    shifted(k, Key::N3);
+    press(k, Key::SD); press(k, Key::SD); press(k, Key::SD);
+    press(k, Key::BD);
+    CHECK(s.songPosition() == 2, "UP x3, DOWN: measure 3");
+    for (int i = 0; i < 5; ++i) press(k, Key::BD);
+    CHECK(s.songPosition() == 0, "DOWN stops at measure 1");
+    shifted(k, Key::N8);
+    CHECK(s.songPosition() == 0, "MEASURE RESET");
+}
+
+TEST(sq_keys_measure_fast_forward)
+{
+    Sequencer s;
+    s.setSampleRate(48000);
+    Keys k(s);
+    k.setSampleRate(48000);
+    shifted(k, Key::N3);
+    k.handle({ 0, Key::BD, true });
+    k.handle({ 0, Key::SD, true });
+    const int from = s.songPosition();
+    for (int i = 0; i < 48000 / 480; ++i) k.advance(480);
+    k.handle({ 0, Key::SD, false });
+    k.handle({ 0, Key::BD, false });
+    CHECK(std::abs(s.songPosition() - from - 10) <= 1, "about 10 measures a second: " + std::to_string(s.songPosition() - from));
+    k.advance(48000);
+    CHECK(std::abs(s.songPosition() - from - 10) <= 1, "stops on release");
+}
+
+TEST(sq_keys_song_toggle)
+{
+    Sequencer s;
+    Keys k(s);
+    shifted(k, Key::N3);
+    shifted(k, Key::Bank);
+    CHECK(s.selectedSong() == 1 && k.display().song == 1, "song II");
+    shifted(k, Key::Bank);
+    CHECK(s.selectedSong() == 0 && k.display().song == 0, "song I");
+}
+
+TEST(sq_keys_song_write_keys_silent)
+{
+    Sequencer s;
+    Keys k(s);
+    shifted(k, Key::N3);
+    for (Key key : { Key::OH, Key::CH, Key::BD, Key::SD, Key::CY, Key::CP, Key::Accent })
+        CHECK(press(k, key) == 0, "SONG WRITE's keys sound nothing");
+}
+
+TEST(sq_keys_song_write_while_playing)
+{
+    Sequencer s;
+    s.setClock(Clock::Int);
+    Keys k(s);
+    shifted(k, Key::N3);
+    press(k, Key::Bank); press(k, Key::Bank);
+    press(k, Key::N4);
+    press(k, Key::Start);                       // plays A4 so the user hears what ENTER writes
+    CHECK(s.running() && s.playingPattern() == 3, "the selected pattern loops");
+    press(k, Key::OH);
+    CHECK(s.song(0).measures[0] == 3 && s.songPosition() == 1, "ENTER works while it plays");
+}

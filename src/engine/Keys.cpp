@@ -1,4 +1,6 @@
 #include "Keys.h"
+#include <algorithm>
+#include <cmath>
 
 namespace defbox {
 
@@ -81,6 +83,7 @@ uint8_t Keys::handle(const KeyEvent& e)
     const uint32_t bit = 1u << keyIndex(e.key);
     if (!e.down) {
         heldKeys &= ~bit;
+        keyUp(e.key);
         return 0;
     }
     heldKeys |= bit;
@@ -107,8 +110,11 @@ uint8_t Keys::keyDown(Key k)
         case Key::N7:                             // PATTERN CLEAR
             if (current == Mode::StepWrite) seq.clearPattern(p);
             return 0;
-        case Key::N8:
-        case Key::Bank:
+        case Key::N8:                             // MEASURE RESET
+            if (current == Mode::SongWrite || current == Mode::SongPlay) seq.setSongPosition(0);
+            return 0;
+        case Key::Bank:                           // song I / II
+            if (current == Mode::SongWrite || current == Mode::SongPlay) seq.selectSong(1 - seq.selectedSong());
             return 0;
         default:
             break;                                // other keys work as without SHIFT
@@ -119,6 +125,11 @@ uint8_t Keys::keyDown(Key k)
         return 0;
     }
     if (isNumber(k)) {
+        if (current == Mode::TapWrite && seq.running()) { // held with an instrument key it erases: wait for the release
+            numbersDeferred = (uint8_t)(numbersDeferred | 1u << numberOf(k));
+            numbersUsed = (uint8_t)(numbersUsed & ~(1u << numberOf(k)));
+            return 0;
+        }
         seq.selectPattern(bank * 8 + numberOf(k));
         if (current == Mode::StepWrite) cursor = 0;
         return 0;
@@ -141,15 +152,83 @@ uint8_t Keys::keyDown(Key k)
         if (hit == HAC || hit == HCY || hit == HCP) bottomSel = hit;
         return hit == HAC ? 0 : hit;
     }
-    if (current == Mode::SongWrite) return 0;
+    if (current == Mode::SongWrite) {
+        songKey(k);
+        return 0;
+    }
+    if (current == Mode::TapWrite) {
+        numbersUsed |= numbersDeferred;
+        if (held(Key::N7)) return 0;              // 7 + instrument key: erase that row (onStep)
+        if (seq.running()) tapWrite(hit);
+    }
     return live(hit);
 }
 
-void Keys::onStep(StepEvent&) {}
+void Keys::keyUp(Key k)
+{
+    if (!isNumber(k)) return;
+    const uint8_t bit = (uint8_t)(1u << numberOf(k));
+    if (numbersDeferred & bit) {
+        if (!(numbersUsed & bit)) seq.selectPattern(bank * 8 + numberOf(k));
+        numbersDeferred = (uint8_t)(numbersDeferred & ~bit);
+        numbersUsed = (uint8_t)(numbersUsed & ~bit);
+    }
+}
 
-void Keys::advance(int)
+void Keys::tapWrite(uint8_t hit)
+{
+    const int p = seq.playingPattern();
+    if (p < 0) return;
+    const int len = seq.pattern(p).length;
+    const double pos = seq.stepPosition();
+    int step = (int)std::floor(pos + 0.5);
+    const bool forward = step > (int)std::floor(pos);
+    if (step >= len) step = 0;                    // ponytail: rounds onto the next bar's step 1, which may sound twice
+    const uint8_t bits = (uint8_t)(hit | (hit != HAC && held(Key::Accent) ? HAC : 0));
+    if (seq.setStep(p, step, bits, true) && forward && step > 0) seq.suppressNext(step, bits); // heard live already
+}
+
+void Keys::moveMeasure(int d)
+{
+    seq.setSongPosition(std::clamp(seq.songPosition() + d, 0, kMeasures - 1));
+}
+
+void Keys::songKey(Key k)
+{
+    const int song = seq.selectedSong(), pos = seq.songPosition();
+    switch (k) {
+    case Key::OH:                                 // ENTER: the selected pattern into this measure, then the next
+        seq.setMeasure(song, pos, seq.selectedPattern());
+        moveMeasure(1);
+        break;
+    case Key::CH:                                 // D.C. on this measure
+        seq.setDc(song, pos);
+        break;
+    case Key::BD:                                 // MEASURE DOWN (with UP held: fast forward instead)
+        if (held(Key::SD)) ffSamples = 0; else moveMeasure(-1);
+        break;
+    case Key::SD:                                 // MEASURE UP
+        if (held(Key::BD)) ffSamples = 0; else moveMeasure(1);
+        break;
+    default:
+        break;
+    }
+}
+
+void Keys::onStep(StepEvent& ev)
+{
+    // TAP WRITE, 7 held with instrument keys: their rows are erased as the playhead passes, and don't sound.
+    if (current != Mode::TapWrite || !held(Key::N7) || ev.pattern < 0) return;
+    for (Key k : { Key::Accent, Key::BD, Key::SD, Key::OH, Key::CH, Key::CY, Key::CP })
+        if (held(k) && seq.setStep(ev.pattern, ev.step, hitOf(k), false)) ev.hits = (uint8_t)(ev.hits & ~hitOf(k));
+}
+
+void Keys::advance(int n)
 {
     sync();
+    if (current != Mode::SongWrite || !held(Key::BD) || !held(Key::SD)) return;
+    const int period = (int)(0.1 * sr);           // about 10 measures a second
+    for (ffSamples += n; ffSamples >= period; ffSamples -= period) moveMeasure(1);
 }
 
 Display Keys::display() const
