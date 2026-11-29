@@ -334,6 +334,39 @@ TEST(test_no_alloc_in_process)
     CHECK(g_news.load() == before, "no allocation in process (" + std::to_string(g_news.load() - before) + ")");
 }
 
+// Waking a sleeping block (a pattern restarting after silence) re-solves its DC point on the audio thread: from the
+// last DC solution, in a few Newton iterations, without allocating.
+TEST(test_wake_is_cheap)
+{
+    for (const char* circuit : { "bd", "sdcp", "metals" }) {
+        SourcesBlock src;
+        src.prepare();
+        VoiceBlock b;
+        b.prepare(circuit);
+        for (int i = 0; i < (int)(0.2 * kSimRate); ++i) { src.step(); b.step(src); }
+        CHECK(b.sleeping(), std::string(circuit) + " asleep before the wake");
+        const long long it = b.circuit().iterations(), news = g_news.load();
+        b.fire(0);
+        const long long used = b.circuit().iterations() - it;
+        std::printf("     %s: wake took %lld Newton iterations\n", circuit, used);
+        CHECK(used <= 20, std::string(circuit) + ": wake within 20 iterations");
+        CHECK(g_news.load() == news, std::string(circuit) + ": wake allocates nothing");
+    }
+}
+
+// No allocation in process() across sleep and wake: every block asleep, then everything at once.
+TEST(test_no_alloc_after_sleep)
+{
+    auto e = makeEngine(0.5f, 0.5f, 0.8f);
+    std::vector<float> main(512);
+    e.trigger(0x7F, 0);
+    for (int b = 0; b < 4 * 44100 / 512; ++b) e.process(main.data(), nullptr, 512);
+    const long long before = g_news.load();
+    e.trigger(0x7F, 0);
+    for (int b = 0; b < 20; ++b) e.process(main.data(), nullptr, 512);
+    CHECK(g_news.load() == before, "no allocation waking from sleep (" + std::to_string(g_news.load() - before) + ")");
+}
+
 // Review focus 3: everything at once never leaves [-1, 1].
 TEST(test_all_at_once_never_clips)
 {
@@ -494,7 +527,8 @@ TEST(test_cpu_budget)
 #endif
 }
 
-// A decayed open hat and cymbal tail must not slow the solver down (denormals).
+// A decayed open hat and cymbal tail: by 8 s every block sleeps (under -80 dB, so denormal levels never reach the
+// solver) and the cymbal source is paused. An idle engine costs next to nothing: at least 50x real time.
 TEST(test_cpu_silence_tail)
 {
 #ifdef _DEBUG
@@ -502,7 +536,7 @@ TEST(test_cpu_silence_tail)
 #else
     const double t = renderTime({ { 0, HOH | HCY } }, 10.0, 8 * 48000);
     std::printf("     cpu: last 2 s of a 10 s tail in %.2f s: %.1fx real time\n", t, 2.0 / t);
-    CHECK(2.0 / t >= 10.0, "the tail renders at least 10x faster than real time");
+    CHECK(2.0 / t >= 50.0, "the idle tail renders at least 50x faster than real time");
 #endif
 }
 
@@ -578,6 +612,43 @@ TEST(test_blocks_sleep_after_tails)
         for (int i = 0; i < (int)(4.0 * kSimRate) && at < 0; ++i) { src.step(); b.step(src); if (b.sleeping()) at = i; }
         std::printf("     %s: asleep %.2f s after the hit\n", x.name, at / kSimRate);
         CHECK(at >= 0 && at < 3.5 * kSimRate, std::string(x.name) + " block asleep within 3.5 s");
+        CHECK(b.circuit().capHits() == 0 && src.circuit().capHits() == 0, std::string(x.name) + ": every solve converged");
+    }
+}
+
+// Review focus 1, per block: every line fired every 10 host samples (44.1 kHz) for 1 s. Every solve converges and
+// no node leaves the rails (0-6 V) by more than one rail swing plus 1 V: a node behind a coupling capacitor can sit a
+// whole swing outside them (the storm takes o8 to -2.8 V), a diverging Newton goes much further. The op-amps'
+// internal pole nodes are not node voltages.
+TEST(test_block_retrigger_storm)
+{
+    struct B { const char* circuit; std::vector<const char*> lines; };
+    const B blocks[] = { { "bd", { "BD" } }, { "sdcp", { "SD", "CP" } }, { "metals", { "CH", "OH", "CY" } } };
+    const int every = (int)std::lround(10 * kSimRate / 44100.0);
+    for (const auto& bl : blocks) {
+        SourcesBlock src;
+        src.prepare();
+        VoiceBlock b;
+        b.prepare(bl.circuit);
+        const Circuit& c = b.circuit();
+        double lo = 0, hi = 0;
+        std::string worst;
+        for (int i = 0; i < (int)kSimRate; ++i) {
+            if (i % every == 0)
+                for (const char* l : bl.lines) { if (std::string(l) == "CP") fireClap(b, ClapTiming {}); else b.fire(b.line(l)); }
+            src.step();
+            b.step(src);
+            for (int n = 1; n < c.nodeCount(); ++n) {
+                if (c.nodeName(n).rfind("__pole_", 0) == 0) continue;
+                const double v = c.v(n);
+                if (v < lo) { lo = v; worst = c.nodeName(n); }
+                if (v > hi) { hi = v; worst = c.nodeName(n); }
+            }
+        }
+        std::printf("     %s storm: nodes %.2f .. %.2f V (extreme at %s), Newton cap hits %lld (sources %lld)\n",
+                    bl.circuit, lo, hi, worst.c_str(), c.capHits(), src.circuit().capHits());
+        CHECK(c.capHits() == 0 && src.circuit().capHits() == 0, std::string(bl.circuit) + ": every solve converged");
+        CHECK(lo >= -7.0 && hi <= 13.0, std::string(bl.circuit) + ": nodes within one rail swing of the rails, +-1 V");
     }
 }
 
@@ -873,6 +944,22 @@ TEST(test_resampler_alias)
     const double db = 20 * std::log10(resampledAmp(44100, 44100 - 30000, 0.4, 30000) + 1e-30);
     std::printf("     resampler: 30 kHz -> %.1f dB at 14.1 kHz\n", db);
     CHECK(db <= -80, "alias at least 80 dB down");
+}
+
+// Host rates under 44.1 kHz: the band follows the host (passband to 0.4535 of its rate, as 20 kHz is of 44.1):
+// whatever lies above its Nyquist is at least 80 dB down, and the passband stays within 0.1 dB.
+TEST(test_resampler_low_host_rates)
+{
+    for (double sr : { 22050.0, 32000.0 }) {
+        const double in = 0.6 * sr, out = sr - in;     // 0.6 of the host rate folds to 0.4
+        const double db = 20 * std::log10(resampledAmp(sr, out, 0.4, in) + 1e-30);
+        std::printf("     resampler @%.0f: %.0f Hz -> %.1f dB at %.0f Hz\n", sr, in, db, out);
+        CHECK(db <= -80, "alias at least 80 dB down at " + std::to_string((int)sr));
+        for (double f : { 100.0, 1000.0, 0.3 * sr, 0.45 * sr }) {
+            const double p = 20 * std::log10(resampledAmp(sr, f, 0.4));
+            CHECK(std::fabs(p) <= 0.1, "passband within 0.1 dB at " + std::to_string((int)sr) + " / " + std::to_string((int)f));
+        }
+    }
 }
 
 TEST(test_resampler_latency)

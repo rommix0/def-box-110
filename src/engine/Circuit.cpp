@@ -252,6 +252,9 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
     xSave.assign(m, 0.0);
     xPrev.assign(m, 0.0);
     jStart.assign(dio.size() + 2 * bjt.size(), 0.0);
+    xDc.assign(m, 0.0);
+    jDc.assign(dio.size() + 2 * bjt.size(), 0.0);
+    full.assign(src.size(), 0.0);
     jSave.assign(dio.size() + 2 * bjt.size(), 0.0);
     flipped.assign(inv.size(), 0);
     piv.assign(m, 0);
@@ -636,11 +639,16 @@ void Circuit::reset()
         for (auto& d : dio) d.vd = 0;
         for (auto& q : bjt) q.vbe = q.vbc = 0;
     };
-    start();
+    // From the last DC solution if there is one (a sleeping block's wake, on the audio thread: a few iterations),
+    // else from zero.
+    if (haveDc) {
+        x = xDc;
+        for (size_t i = 0; i < dio.size(); ++i) dio[i].vd = jDc[i];
+        for (size_t i = 0; i < bjt.size(); ++i) { bjt[i].vbe = jDc[dio.size() + 2 * i]; bjt[i].vbc = jDc[dio.size() + 2 * i + 1]; }
+    } else start();
     dcOk = solve(true, 200);
     if (!dcOk) {                                // source stepping
-        std::vector<double> full;
-        for (auto& s : src) full.push_back(s.v);
+        for (size_t i = 0; i < src.size(); ++i) full[i] = src[i].v;
         start();
         dcOk = true;
         for (int k = 1; k <= 20 && dcOk; ++k) {
@@ -653,6 +661,12 @@ void Circuit::reset()
     for (int pass = 0; pass < 2 * (int)inv.size() + 1; ++pass) { invUpdate(true); solve(true, 200); }
     for (auto& g : inv) g.vinPrev = v(g.in);
     for (auto& c : cap) { c.v = v(c.a) - v(c.b); c.i = 0; }
+    if (dcOk) {
+        xDc = x;
+        for (size_t i = 0; i < dio.size(); ++i) jDc[i] = dio[i].vd;
+        for (size_t i = 0; i < bjt.size(); ++i) { jDc[dio.size() + 2 * i] = bjt[i].vbe; jDc[dio.size() + 2 * i + 1] = bjt[i].vbc; }
+        haveDc = true;
+    }
 }
 
 // A 4069 gate switches in nanoseconds. A step in which gates switch is cut at each crossing (found by linear

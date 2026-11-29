@@ -88,6 +88,8 @@ private:
     bool predict();                            // true if it moved the starting point
     void restart();
     std::vector<double> xPrev, jStart;         // the last solution before predict(), then this sample's start
+    std::vector<double> xDc, jDc, full;        // the last DC solution and its junctions; source stepping's targets
+    bool haveDc = false;
     bool havePrev = false;
     std::vector<char> flipped;                 // gates already switched in the current edge
     double ampA0 = 1e5, ampGbw = 3e6, ampLo = 0.7, ampHi = 5.3;

@@ -24,9 +24,12 @@ void Resampler::prepare(double sr, double inSr)
     hostSr = sr;
     outN = std::max(1LL, (long long)std::llround(sr));
     inN = std::max(1LL, (long long)std::llround(inSr));
-    taps = std::clamp((int)std::lround(480.0 * inSr / 192000.0), 2, kRing);
-    // Cutoff halfway between 20 kHz and 22.05 kHz; Kaiser beta for 80 dB.
-    const double fc = 21025.0 / (double)inN, beta = 0.1102 * (80.0 - 8.7), half = taps / 2.0;
+    // Passband to 20 kHz, 80 dB down from 22.05 kHz; under a 44.1 kHz host both scale with it (to 0.4535 of the
+    // host rate and its Nyquist). Cutoff halfway; the length grows as the transition narrows (480 taps at 192 kHz
+    // for 2.05 kHz). Kaiser beta for 80 dB.
+    const double pass = std::min(20000.0, 0.4535 * sr), stop = std::min(22050.0, 0.5 * sr);
+    taps = std::clamp((int)std::lround(480.0 * inSr / 192000.0 * 2050.0 / (stop - pass)), 2, kRing - 16);
+    const double fc = 0.5 * (pass + stop) / (double)inN, beta = 0.1102 * (80.0 - 8.7), half = taps / 2.0;
     table.assign((size_t)taps * kPhases + 1, 0.0f);
     for (size_t j = 0; j < table.size(); ++j) {
         const double t = (double)j / kPhases - half;          // input samples from the kernel's centre
@@ -43,6 +46,7 @@ void Resampler::reset()
 {
     std::fill(ring.begin(), ring.end(), 0.0f);
     k = pushed = 0;
+    zeros = taps;
 }
 
 // Output k sits at input time t_k = k * in / host, and is the filtered input at t_k - taps / 2:
@@ -53,7 +57,11 @@ int Resampler::need() const
     return (int)std::max(0LL, last + 1 - pushed);
 }
 
-void Resampler::push(float x) { ring[(size_t)(pushed++ & (kRing - 1))] = x; }
+void Resampler::push(float x)
+{
+    ring[(size_t)(pushed++ & (kRing - 1))] = x;
+    zeros = x == 0.0f ? zeros + 1 : 0;
+}
 
 float Resampler::pop()
 {
@@ -61,6 +69,7 @@ float Resampler::pop()
     const long long base = num / outN;
     const double frac = (double)(num % outN) / (double)outN;
     ++k;
+    if (zeros >= taps) return 0.0f;          // the whole window is silence (a sleeping block)
     // Tap for input base - j sits at kernel position (j + frac) from the causal end.
     double acc = 0;
     for (int j = 0; j < taps; ++j) {
