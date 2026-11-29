@@ -222,11 +222,17 @@ netlist and solver.
 - **Budget (designer's call):** the worst case is every voice sounding at once (OH and CY
   tails, BD, SD and CP). At a 48 kHz host rate, in a Release build on this machine, that
   case must render at least **10x faster than real time**: about 10% of one core.
+  - **Revised (user, 2026-11-28): at least 1.2x real time** for every voice at once (measured
+    1.4x), after these optimisations: a 96 kHz simulation rate (A/B: "Sounds the same"), sleep
+    under -80 dB re 1 V with the source paused while the metals block sleeps ("Sleep below
+    -80 dB"), and solver work with no change to the sound. A decayed tail still renders at
+    least 10x real time. Not done: pre-solving the linear part (item 2 below), worth
+    maybe 2-3x more.
 - **Order of work:** build it straightforward first (dense matrices, every block
   running), measure, and optimise only if the budget is missed.
 - **Optimisations allowed, roughly in order of payoff:**
   1. **Sleep:** a block that is fully settled (envelope caps discharged, output under
-     -120 dBFS) stops solving and outputs zero until its next trigger. Sources never
+     -120 dBFS; revised to -80 dB re 1 V, see the budget) stops solving and outputs zero until its next trigger. Sources never
      sleep, since the oscillators and noise run freely, but they're one block.
   2. **Pre-solve the linear part:** reduce each netlist offline to its non-linear device
      ports. This is the DK-method idea, done automatically from the netlist. Newton then

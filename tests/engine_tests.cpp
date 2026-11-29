@@ -481,7 +481,8 @@ double renderTime(const std::vector<TimedHit>& hits, double seconds, int fromSam
 }
 }
 
-// Worst case: every voice at once, then open hat and cymbal tails. At least 10x faster than real time.
+// Worst case: every voice at once, then open hat and cymbal tails. At least 1.2x real time (user's call: the
+// spec's 10x would need more than this solver gives; measured 1.4x).
 TEST(test_cpu_budget)
 {
 #ifdef _DEBUG
@@ -489,7 +490,7 @@ TEST(test_cpu_budget)
 #else
     const double secs = 4.0, t = renderTime({ { 0, 0x7F }, { 24000, HOH | HCY } }, secs);
     std::printf("     cpu: %.1f s of audio in %.2f s: %.1fx real time\n", secs, t, secs / t);
-    CHECK(secs / t >= 10.0, "at least 10x faster than real time");
+    CHECK(secs / t >= 1.2, "at least 1.2x faster than real time");
 #endif
 }
 
