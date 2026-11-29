@@ -1,0 +1,68 @@
+# Def Box 110: the snare circuit on a second core (short design)
+
+Date: 2026-11-29. Status: draft, for the user's approval.
+
+## Intent
+
+In FL Studio the plugin crackles once CPU use passes about 80%, which the snare plus the hi-hats reach together (user:
+"each voice adds about 20% of CPU usage"). Measured per circuit kept busy: snare/clap about 40% of a core, any metal
+about 36% (metals + their oscillators), BD about 2%. The user chose to move the snare/clap circuit to a second core,
+"starting with two" (the audio thread plus one worker; the design leaves room for more later).
+
+## Goals
+
+- The snare/clap circuit (`sdcp`) runs on a worker thread, in parallel with the rest of the engine on the audio
+  thread. Worst case per core drops from about 80% to about 40% for snare plus hats.
+- **Output bit-identical** to today's single-thread render, at every block size.
+- **Never worse than today:** if the worker hasn't started a block's snare work by the time the audio thread has
+  finished its own, the audio thread does it itself (so a starved or missing worker costs only the speed-up).
+- No allocation or locks on the audio thread; no busy worker when nothing plays.
+
+## Non-goals
+
+- Moving the metals (or more blocks) to further cores — a later step if wanted ("starting with two").
+- Any change to the voices, the solver or the sound.
+
+## Why it can run on its own
+
+`sdcp.cir`'s only external input is the noise register (`NOISE N`): no VHAT/VCYM. The register is digital and keeps
+clocking whether or not the oscillators are paused, its edges depend only on a phase accumulator (80 kHz at the
+simulation rate), so a second copy, started together with the first, gives exactly the same edges. Its triggers
+(SD, the clap's CPI/CPII train) are known at the start of each block from the engine's trigger queue.
+
+## Design
+
+- **`NoiseClock`** (Blocks.h): the register plus its phase accumulator, producing one `NoiseEdge` per simulation
+  sample. `SourcesBlock` uses it (no behaviour change); the snare path owns a second one, reset together.
+- **`VoiceBlock::step(const NoiseEdge&, double hat, double cym)`**: the existing `step(src)` calls it, so the snare
+  block can be stepped without a `SourcesBlock`.
+- **`Engine::process` in two phases per host block:**
+  1. The snare/clap path (its noise clock, `sdcp`, its two resamplers, its triggers at their host offsets) renders
+     the block into two per-sample arrays (SD and CP at the host rate) — on the worker. At the same time the audio
+     thread renders sources, metals and BD the same way into their arrays.
+  2. The audio thread then runs the output stage per sample (accents, balance, volume, separate outputs), exactly as
+     today.
+  The work per path and the order of operations inside each path are unchanged, so the samples are too.
+- **Handoff:** one worker thread per engine, started in `prepare()`, stopped in the destructor. Per block the audio
+  thread posts the job (an atomic state: idle → posted → taken → done) and wakes the worker (a C++20 binary
+  semaphore); after its own phase-1 work it either takes the job itself (compare-and-swap posted → taken) or spins
+  until the worker's done. The worker sleeps on the semaphore when idle, so it costs nothing in silence.
+- **Worker priority (designer's call):** raised (Windows `THREAD_PRIORITY_TIME_CRITICAL`; Linux tries `SCHED_FIFO`
+  and keeps the default if not allowed).
+- **`Engine::setParallel(bool)`** (default on): off runs both paths on the audio thread — for tests and as a switch
+  if a host ever misbehaves.
+- Arrays sized for the largest block the host announces (`prepare`); a larger block is split internally.
+
+## Tests
+
+- Parallel vs single-thread render of every voice, busy pattern, block sizes 1, 64, 512, 1023: identical samples,
+  main and every separate output.
+- A worker that never starts (test hook): the audio thread steals every job; output identical.
+- No allocation in `process()` with the worker on (the existing allocation counter).
+- CPU: the busy engine case and `processor_smoke`'s three cases measured with the worker; guards raised to what's
+  achieved with margin.
+- The whole suite, on Windows and Linux.
+
+## Done
+
+Identical output; busy case and preset C1 measured faster than today; user tries it in FL Studio.
