@@ -102,11 +102,11 @@ void drawPicture(juce::Graphics& g, Key k, juce::Rectangle<float> b, juce::Colou
         thumb.addRoundedRectangle(-1.6f, -9.5f, 3.2f, 9.5f, 1.6f);
         hand.addPath(thumb, juce::AffineTransform::rotation(-0.6f).translated(-4.0f, -4.5f));
         for (int i = 1; i < 4; ++i) {
-            gaps.startNewSubPath(-5.0f + 2.5f * (float)i, juce::jmin(tops[i - 1], tops[i]) - 1.0f);
+            gaps.startNewSubPath(-5.0f + 2.5f * (float)i, juce::jmax(tops[i - 1], tops[i])); // from the shorter fingertip
             gaps.lineTo(-5.0f + 2.5f * (float)i, -14.0f);
         }
-        const auto left = juce::AffineTransform::rotation(0.33f).translated(11.5f, 29.5f);
-        const auto right = juce::AffineTransform::scale(-1.0f, 1.0f).followedBy(juce::AffineTransform::rotation(-0.33f)).translated(28.5f, 29.5f);
+        const auto left = juce::AffineTransform::rotation(0.33f).translated(9.0f, 29.5f);
+        const auto right = juce::AffineTransform::scale(-1.0f, 1.0f).followedBy(juce::AffineTransform::rotation(-0.33f)).translated(31.0f, 29.5f);
         fill.addPath(hand, left);
         fill.addPath(hand, right);
         cuts.addPath(gaps, left);
