@@ -4,6 +4,7 @@
 #include "Resampler.h"
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -38,7 +39,7 @@ public:
     // own: 4 separate outputs (Out order); own or any own[i] may be nullptr. A voice with its own output leaves main.
     // Separate outputs carry accent and volume, not balance.
     void process(float* main, float* const* own, int n);
-    int latencySamples() const { return rs[0].latencyHost(); } // resampler delay, host samples
+    int latencySamples() const { return rsBd.latencyHost(); } // resampler delay, host samples
 
     static constexpr int kQueue = 512;          // steps, key hits and MIDI hits in one block
     // Bus volts to the output stage's units. The drum and metals buses reach the wiper (where the clap joins)
@@ -46,18 +47,36 @@ public:
     // voice peaks near 0.5 in main at volume 1, balance centre.
     static constexpr double kPotToWiper = 0.4, kVoltsToFloat = 1.0;
 
+    static constexpr int kChunk = 512;         // host samples the paths render at a time
+
 private:
     struct Pending { int offset; uint8_t mask; };
+    // The snare/clap circuit with its own copy of the noise clock (its only input), its triggers and its two
+    // resamplers: renders a chunk on its own, so it can run on another thread.
+    struct SnarePath {
+        NoiseClock noise;
+        double inc = 0;                        // noise clock increment per simulation sample
+        VoiceBlock sdcp;
+        Resampler rsSd, rsCp;
+        int lSD = -1;
+        ClapTiming clap;
+        std::array<float, kChunk> sd {}, cp {};
+        // Host samples c0 .. c0 + len - 1 of a block of nBlock samples; triggers fire where their offset (clamped to
+        // the block) falls, in queue order.
+        void render(const Pending* q, int nq, int c0, int len, int nBlock);
+    };
+    void renderMain(int c0, int len, int nBlock); // BD and the metals with their sources, into bdv and met
+    std::unique_ptr<SnarePath> snare;
+    std::array<float, kChunk> bdv {}, met {};
     std::array<Pending, kQueue> queue {};
     int queued = 0;
     bool ready = false;                        // the last prepare() succeeded
     std::array<int, kQueue> accentIn {};       // host samples until a queued accent starts (resampler latency)
     int accents = 0;
     SourcesBlock src;
-    VoiceBlock bd, sdcp, metals;
-    int lBD = -1, lSD = -1, lCH = -1, lOH = -1, lCY = -1;
-    ClapTiming clap;
-    Resampler rs[4];
+    VoiceBlock bd, metals;
+    int lBD = -1, lCH = -1, lOH = -1, lCY = -1;
+    Resampler rsBd, rsMet;
     OutputStage out;
 };
 
