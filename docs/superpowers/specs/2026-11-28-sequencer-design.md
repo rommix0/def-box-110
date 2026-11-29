@@ -278,6 +278,7 @@ accept the set.
   tempo knob's BPM, from the same place in the bar, and picks the DAW up again on the next valid block without
   playing a step twice.
 - **STEP WRITE** starts on the BD row.
+- **Presets accepted by ear** (user, 2026-11-28: "They're fine"), as first written.
 - **Bank and number keys:** BANK changes only the bank shown; the selection changes when a number key is pressed.
 
 ## Left to the builder
