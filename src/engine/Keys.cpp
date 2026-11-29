@@ -182,10 +182,11 @@ void Keys::tapWrite(uint8_t hit)
     const int len = seq.pattern(p).length;
     const double pos = seq.stepPosition();
     int step = (int)std::floor(pos + 0.5);
-    const bool forward = step > (int)std::floor(pos);
-    if (step >= len) step = 0;                    // ponytail: rounds onto the next bar's step 1, which may sound twice
+    const bool wrapped = step >= len;
+    if (wrapped) step = 0;                        // ponytail: rounds onto the next bar's step 1, which may sound twice
     const uint8_t bits = (uint8_t)(hit | (hit != HAC && held(Key::Accent) ? HAC : 0));
-    if (seq.setStep(p, step, bits, true) && forward && step > 0) seq.suppressNext(step, bits); // heard live already
+    // Heard live already: the step doesn't play it again this bar (a step that already fired is unaffected).
+    if (seq.setStep(p, step, bits, true) && !wrapped) seq.suppressNext(step, bits);
 }
 
 void Keys::moveMeasure(int d)

@@ -1027,3 +1027,177 @@ TEST(sq_keys_song_write_while_playing)
     press(k, Key::OH);
     CHECK(s.song(0).measures[0] == 3 && s.songPosition() == 1, "ENTER works while it plays");
 }
+
+// ---------------------------------------------------------------- Task 6: Machine
+#include "Machine.h"
+#include <memory>
+#include <thread>
+
+namespace {
+struct AbsKey { long long at; Key key; bool down; };
+struct AbsHit { long long at; uint8_t hits; };
+
+// Runs a machine for `samples` in blocks of `block`, feeding key events at absolute times; collects what reached
+// the engine. host: playing from ppq 0 at 120 BPM when true.
+std::vector<AbsHit> runMachine(Machine& m, long long samples, int block, const std::vector<AbsKey>& keys,
+                               bool host = false, long long* now = nullptr, std::vector<float>* audio = nullptr)
+{
+    std::vector<AbsHit> v;
+    std::vector<float> main((size_t)block);
+    std::vector<KeyEvent> ev;
+    long long t0 = now ? *now : 0;
+    size_t ki = 0;
+    while (ki < keys.size() && keys[ki].at < t0) ++ki;
+    for (long long done = 0; done < samples;) {
+        const int n = (int)std::min<long long>(block, samples - done);
+        const long long at = t0 + done;
+        ev.clear();
+        while (ki < keys.size() && keys[ki].at < at + n) { ev.push_back({ (int)(keys[ki].at - at), keys[ki].key, keys[ki].down }); ++ki; }
+        const HostTime h = hostAt(at * ppqPerSample(120));
+        m.process(main.data(), nullptr, n, ev.data(), (int)ev.size(), host ? &h : nullptr);
+        int c = 0;
+        const Fired* f = m.lastHits(c);
+        for (int i = 0; i < c; ++i) v.push_back({ at + f[i].offset, f[i].hits });
+        if (audio) audio->insert(audio->end(), main.begin(), main.begin() + n);
+        done += n;
+    }
+    if (now) *now = t0 + samples;
+    return v;
+}
+
+std::unique_ptr<Machine> intMachine()
+{
+    auto m = std::make_unique<Machine>();
+    CHECK(m->prepare(48000), "prepare");
+    m->setClock(Clock::Int);
+    m->setTempo(120);
+    return m;
+}
+
+bool sameHits(const std::vector<AbsHit>& a, const std::vector<AbsHit>& b)
+{
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) if (a[i].at != b[i].at || a[i].hits != b[i].hits) return false;
+    return true;
+}
+
+// Selects A1 and starts it (PATTERN PLAY) at sample 0.
+std::vector<AbsKey> startA1() { return { { 0, Key::Bank, true }, { 0, Key::Bank, false }, { 0, Key::Bank, true },
+                                         { 0, Key::Bank, false }, { 0, Key::N1, true }, { 0, Key::N1, false },
+                                         { 0, Key::Start, true }, { 0, Key::Start, false } }; }
+} // namespace
+
+TEST(sq_machine_steps_reach_engine)
+{
+    auto m = intMachine();
+    m->sequencer().setStep(0, 0, HBD, true);
+    std::vector<float> audio;
+    const auto v = runMachine(*m, 9600, 512, startA1(), false, nullptr, &audio);
+    CHECK(v.size() == 1 && v[0].at == 0 && v[0].hits == HBD, "step 1's kick reaches the engine at sample 0");
+    float peak = 0;
+    for (float x : audio) peak = std::max(peak, std::fabs(x));
+    CHECK(peak > 0.05f, "and sounds: " + std::to_string(peak));
+}
+
+TEST(sq_machine_key_on_step_order)
+{
+    std::vector<std::vector<AbsHit>> runs;
+    for (int block : { 1, 64, 512 }) {
+        auto m = intMachine();
+        std::vector<AbsKey> keys = { { 0, Key::Shift, true }, { 0, Key::N5, true }, { 0, Key::N5, false }, { 0, Key::Shift, false } };
+        for (const auto& k : startA1()) keys.push_back(k);
+        keys.push_back({ 24000, Key::BD, true });  // exactly when step 5 fires
+        keys.push_back({ 24010, Key::BD, false });
+        runs.push_back(runMachine(*m, 96000 + 24001, block, keys));
+        CHECK(m->sequencer().pattern(0).steps[4] == HBD, "the tap is written at step 5");
+    }
+    const auto& v = runs[0];
+    CHECK(v.size() == 2 && v[0].at == 24000 && v[0].hits == HBD && v[1].at == 120000, "heard once now, then from the pattern");
+    CHECK(sameHits(runs[0], runs[1]) && sameHits(runs[0], runs[2]), "the same in blocks of 1, 64 and 512");
+}
+
+TEST(sq_machine_block_invariance)
+{
+    std::vector<std::vector<AbsHit>> runs;
+    for (int block : { 1, 64, 512 }) {
+        auto m = intMachine();
+        m->setTempo(300);
+        auto& s = m->sequencer();
+        s.setStep(0, 0, HBD, true); s.setStep(0, 8, HSD, true); s.setStep(1, 4, HCH, true);
+        std::vector<AbsKey> keys = startA1();
+        keys.push_back({ 5000, Key::N2, true }); keys.push_back({ 5003, Key::N2, false }); // A2 from bar 2
+        keys.push_back({ 7777, Key::CP, true }); keys.push_back({ 7800, Key::CP, false }); // a live clap
+        runs.push_back(runMachine(*m, 2 * 38400, block, keys));
+    }
+    CHECK(runs[0].size() == 4, std::to_string(runs[0].size()));
+    CHECK(sameHits(runs[0], runs[1]) && sameHits(runs[0], runs[2]), "the same in blocks of 1, 64 and 512");
+}
+
+TEST(sq_machine_no_alloc)
+{
+    auto m = intMachine();
+    m->setClock(Clock::Host);
+    for (int i = 0; i < 16; ++i) m->sequencer().setStep(16 - 16, i, HBD | HCH, true);
+    std::vector<float> main(512);
+    const KeyEvent keys[] = { { 100, Key::SD, true }, { 200, Key::SD, false }, { 300, Key::Bank, true },
+                              { 301, Key::Bank, false }, { 400, Key::N1, true }, { 401, Key::N1, false } };
+    HostTime h = hostAt(0.0);
+    m->process(main.data(), nullptr, 512, nullptr, 0, &h);  // warm-up
+    const long long before = g_news.load();
+    for (int b = 1; b < 200; ++b) {
+        h = hostAt(b * 512 * ppqPerSample(120));
+        m->process(main.data(), nullptr, 512, b % 10 == 0 ? keys : nullptr, b % 10 == 0 ? 6 : 0, &h);
+    }
+    CHECK(g_news.load() == before, "no allocation in process (" + std::to_string(g_news.load() - before) + ")");
+}
+
+TEST(sq_machine_display_snapshot)
+{
+    auto m = intMachine();
+    runMachine(*m, 512, 512, { { 0, Key::Shift, true }, { 0, Key::N4, true }, { 1, Key::N4, false }, { 1, Key::Shift, false },
+                               { 2, Key::SD, true }, { 3, Key::SD, false } });
+    Display d;
+    std::thread([&] { d = m->display(); }).join();
+    CHECK(d.mode == Mode::StepWrite && d.cursorRow == 2 && d.cursorStep == 0 && d.bank == 2, "read from another thread");
+}
+
+TEST(sq_machine_save_load)
+{
+    auto m = intMachine();
+    Sequencer other;
+    other.setStep(5, 7, HCY, true);
+    other.setMeasure(1, 3, 5);
+    const std::string hex = memoryToHex(other.memory());
+    bool first = false, second = true, bad = true;
+    std::thread([&] { first = m->fromHex(hex); second = m->fromHex(hex); bad = m->fromHex("01zz"); }).join();
+    CHECK(first && !second && !bad, "staged; a second load waits for the first; bad input refused");
+    CHECK(m->sequencer().pattern(5).steps[7] == 0, "not applied before the next block");
+    runMachine(*m, 64, 64, {});
+    CHECK(m->sequencer().pattern(5).steps[7] == HCY && m->sequencer().song(1).measures[3] == 5, "applied by process()");
+    std::string saved;
+    std::thread([&] { saved = m->toHex(); }).join();
+    CHECK(saved == hex, "toHex() gives the published memory");
+    CHECK(m->fromHex(hex), "a new load is accepted once the last one is in");
+}
+
+TEST(sq_machine_load_while_playing)
+{
+    auto m = intMachine();
+    auto& s = m->sequencer();
+    for (int i = 0; i < 16; ++i) s.setStep(0, i, HBD, true);
+    s.setMeasure(0, 0, 0); s.setMeasure(0, 1, 0); s.setMeasure(0, 2, 0); s.setDc(0, 5);
+    long long now = 0;
+    runMachine(*m, 30000, 512, { { 0, Key::Shift, true }, { 0, Key::N1, true }, { 0, Key::N1, false }, { 0, Key::Shift, false },
+                                 { 0, Key::Start, true }, { 0, Key::Start, false } }, false, &now);
+    Sequencer other;
+    for (int i = 0; i < 12; ++i) other.setStep(0, i, HBD, true);
+    other.setLength(0, 12);
+    other.setMeasure(0, 0, 0); other.setMeasure(0, 1, 0); other.setDc(0, 5);
+    CHECK(m->fromHex(memoryToHex(other.memory())), "loaded mid-bar");
+    const auto v = runMachine(*m, 4 * 96000, 512, {}, false, &now);
+    std::vector<long long> bar2;
+    for (const auto& h : v) if (h.at >= 96000 && h.at < 192000) bar2.push_back(h.at);
+    CHECK(bar2.size() == 12 && bar2.front() == 96000, "the next bar plays the loaded 12-step pattern on the bar line");
+    for (size_t i = 1; i < bar2.size(); ++i) CHECK(bar2[i] - bar2[i - 1] == 8000, "triplet spacing");
+    CHECK(m->sequencer().running(), "measures 2-6 (empty after the load) keep it running");
+}
