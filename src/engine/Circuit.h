@@ -108,7 +108,9 @@ private:
     // Sparse elimination, planned at load: pivot k is unknown col[k] of equation row rowOf[k] (each source's and
     // op-amp's equation paired with its node's, so every pivot is structurally nonzero), in a minimum-degree
     // order; the elimination then touches only the planned (filled) entries of a.
-    struct LEnt { int i, off, uBegin; };       // below-pivot entry: pivot row i, its offset, start of its update offsets
+    // The planned entries live in lu (one value each, in the order of resetOff); pivOff, uOff, LEnt::off and lUpd
+    // index lu. idxOfOff maps a dense offset (row * m + col) to its lu index, or -1 if not planned.
+    struct LEnt { int i, off, uBegin; };       // below-pivot entry: pivot row i, its lu index, start of its update indices
     bool sparseOk = false, reference = false;
     std::vector<int> rowOf, col, pivOff, uBegin, uCol, uOff, lBegin, lUpd;
     std::vector<LEnt> lEnt;
@@ -117,7 +119,8 @@ private:
     // The planned entries' constant part for transient steps: resetVal (g0) plus every capacitor's conductance at
     // the current step size and rule. Rebuilt only when those change. capIdx: per capacitor, the planned-entry
     // index of (a,a), (b,b), (a,b), (b,a), or -1 where a terminal is ground.
-    std::vector<double> stampBase;
+    std::vector<double> stampBase, lu;
+    std::vector<int> idxOfOff;
     std::vector<int> capIdx;
     double stampH = -1;
     bool stampBe = false;

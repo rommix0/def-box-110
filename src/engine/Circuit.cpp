@@ -266,12 +266,13 @@ bool Circuit::load(std::string_view netlist, double sr, const std::vector<PartOv
 void Circuit::assemble(bool dc, bool sparse)
 {
     const bool fast = sparse && !dc;            // the constant part, capacitors included, comes from stampBase
-    if (sparse) {
-        const std::vector<double>& base = fast ? stampBase : resetVal;
-        for (size_t k = 0; k < resetOff.size(); ++k) a[resetOff[k]] = base[k];
-    } else a = g0;
+    if (sparse) lu = fast ? stampBase : resetVal; // same size: no allocation
+    else a = g0;
     std::fill(b.begin(), b.end(), 0.0);
-    auto at = [&](int r, int c) -> double& { return a[(size_t)r * m + c]; };
+    auto at = [&](int r, int c) -> double& {
+        const size_t o = (size_t)r * m + c;
+        return sparse ? lu[(size_t)idxOfOff[o]] : a[o];
+    };
     for (auto& s : src) b[s.row] = s.v;
     if (!dc) {
         for (auto& c : cap) {
@@ -444,8 +445,15 @@ void Circuit::buildSparse()
     for (int i = 0; i < m; ++i) for (int j = 0; j < m; ++j) if (f[(size_t)i * m + j]) { resetOff.push_back(off(i, j)); resetVal.push_back(g0[off(i, j)]); }
     ys.assign(m, 0.0);
     pinv.assign(m, 0.0);
-    std::vector<int> idxOf((size_t)m * m, -1);
+    std::vector<int>& idxOf = idxOfOff;
+    idxOf.assign((size_t)m * m, -1);
     for (size_t k = 0; k < resetOff.size(); ++k) idxOf[(size_t)resetOff[k]] = (int)k;
+    // From here on the elimination addresses lu, not the dense matrix.
+    for (int& o : pivOff) o = idxOf[(size_t)o];
+    for (int& o : uOff) o = idxOf[(size_t)o];
+    for (int& o : lUpd) o = idxOf[(size_t)o];
+    for (auto& L : lEnt) L.off = idxOf[(size_t)L.off];
+    lu.assign(resetOff.size(), 0.0);
     capIdx.assign(cap.size() * 4, -1);
     for (size_t k = 0; k < cap.size(); ++k) {
         const int ca = cap[k].a - 1, cb = cap[k].b - 1;
@@ -464,32 +472,32 @@ bool Circuit::sparseSolve()
 {
     ++nFact;
     for (int k = 0; k < m; ++k) {
-        const double p = a[pivOff[k]];
+        const double p = lu[pivOff[k]];
         const int u0 = uBegin[k], nu = uBegin[k + 1] - u0;
         // The fixed order needs no row exchange while each pivot is not tiny beside the rest of its row (scale
         // differs by row: a vanishing step's capacitors sit next to megohm resistors).
         double big = 0;
-        for (int t = 0; t < nu; ++t) big = std::max(big, std::fabs(a[uOff[u0 + t]]));
+        for (int t = 0; t < nu; ++t) big = std::max(big, std::fabs(lu[uOff[u0 + t]]));
         if (!(std::fabs(p) >= 1e-12 * big) || p == 0) return false;
         const double inv = 1.0 / p;
         pinv[k] = inv;
         for (int e = lBegin[k]; e < lBegin[k + 1]; ++e) {
             const auto& L = lEnt[e];
-            const double fct = a[L.off] * inv;
-            a[L.off] = fct;
+            const double fct = lu[L.off] * inv;
+            lu[L.off] = fct;
             if (fct == 0) continue;
             const int* upd = &lUpd[L.uBegin];
-            for (int t = 0; t < nu; ++t) a[upd[t]] -= fct * a[uOff[u0 + t]];
+            for (int t = 0; t < nu; ++t) lu[upd[t]] -= fct * lu[uOff[u0 + t]];
         }
     }
     for (int k = 0; k < m; ++k) ys[k] = b[rowOf[k]];
     for (int k = 0; k < m; ++k) {
         const double yk = ys[k];
-        if (yk != 0) for (int e = lBegin[k]; e < lBegin[k + 1]; ++e) ys[lEnt[e].i] -= a[lEnt[e].off] * yk;
+        if (yk != 0) for (int e = lBegin[k]; e < lBegin[k + 1]; ++e) ys[lEnt[e].i] -= lu[lEnt[e].off] * yk;
     }
     for (int k = m - 1; k >= 0; --k) {
         double sum = ys[k];
-        for (int t = uBegin[k]; t < uBegin[k + 1]; ++t) sum -= a[uOff[t]] * ys[uCol[t]];
+        for (int t = uBegin[k]; t < uBegin[k + 1]; ++t) sum -= lu[uOff[t]] * ys[uCol[t]];
         ys[k] = sum * pinv[k];
     }
     for (int k = 0; k < m; ++k) xn[col[k]] = ys[k];
@@ -609,18 +617,19 @@ bool Circuit::checkAssembly() const
     // A test hook: assembles both ways into the working arrays, then puts them back.
     auto* self = const_cast<Circuit*>(this);
     if (!sparseOk) return true;
-    const auto keepA = a, keepB = b;
+    const auto keepA = a, keepB = b, keepLu = lu;
     self->assemble(false, true);
-    const auto fastA = a, fastB = b;
+    const auto fastLu = lu, fastB = b;
     self->assemble(false, false);
     bool same = true;
-    for (int off : resetOff) {
-        const double x1 = fastA[(size_t)off], x2 = a[(size_t)off];
+    for (size_t k = 0; k < resetOff.size(); ++k) {
+        const double x1 = fastLu[k], x2 = a[(size_t)resetOff[k]];
         same = same && std::fabs(x1 - x2) <= 1e-12 * std::max(1.0, std::fabs(x2));
     }
     for (int i = 0; i < m; ++i) same = same && std::fabs(fastB[(size_t)i] - b[(size_t)i]) <= 1e-12 * std::max(1.0, std::fabs(b[(size_t)i]));
     self->a = keepA;
     self->b = keepB;
+    self->lu = keepLu;
     return same;
 }
 
