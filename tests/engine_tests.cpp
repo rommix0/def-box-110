@@ -827,6 +827,37 @@ TEST(test_parallel_matches_under_ftz)
 #endif
 }
 
+// A block where only one half has work gains nothing from the worker, so it isn't handed over at all.
+TEST(test_parallel_handoff_only_when_both_halves_work)
+{
+    auto run = [](uint8_t mask) {
+        auto e = std::make_unique<Engine>();
+        e->prepare(48000);
+        std::vector<float> m(512);
+        for (int b = 0; b < 20; ++b) e->process(m.data(), nullptr, 512); // every circuit settles asleep after prepare()
+        const long long settled = e->jobsPosted();
+        for (int b = 0; b < 200; ++b) { if (b % 47 == 0) e->trigger(mask, 0); e->process(m.data(), nullptr, 512); }
+        return e->jobsPosted() - settled;
+    };
+    CHECK(run(HSD) == 0, "snare alone: no handoffs (" + std::to_string(run(HSD)) + ")");
+    CHECK(run(HCH | HBD) == 0, "hats and kick without the snare: no handoffs");
+    CHECK(run(0) == 0, "silence: no handoffs");
+    CHECK(run(HSD | HCH) > 50, "snare and hats together: the worker is used");
+}
+
+// A worker that is simply busy (both halves have about the same work) is no reason to give up on it, even with
+// small blocks: at 64 samples the engine stays on two cores through a busy pattern.
+TEST(test_parallel_keeps_busy_worker_at_small_blocks)
+{
+    Engine* e = nullptr;
+    for (int block : { 32, 64, 128 }) {
+        CHECK(golden(engineHash(block, true, false, 0, &e)), "exact output");
+        CHECK(e && e->parallelActive(), "block " + std::to_string(block) + ": still on two cores after the busy pattern");
+        delete e;
+        e = nullptr;
+    }
+}
+
 TEST(test_parallel_reprepare_and_destroy)
 {
     auto render = [](Engine& e, int blocks) {

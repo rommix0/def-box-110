@@ -55,12 +55,15 @@ public:
     // The snare path runs on a worker thread (on by default); off runs everything on the calling thread. Either
     // way the output is identical.
     void setParallel(bool on) { parallel = on; }
-    // The worker is in use: parallel, the thread exists, and it hasn't overrun its budget kMaxOverruns times since
-    // the last prepare() (a late worker sends the engine back to one core, so it is never worse than one core).
+    // The worker is in use: parallel, the thread exists, and it hasn't run late kMaxOverruns times (a chunk that took
+    // longer than this thread's work plus the worker's own render time, plus a margin; each kForgive good chunks in
+    // a row forgive one). A late worker sends the engine back to one core until the next prepare(). Chunks where
+    // only one half has work aren't handed over at all.
     bool parallelActive() const { return parallel && lane && !degraded; }
     void setWorkerStalled(bool s) { if (lane) lane->stalled = s; } // tests: the worker never takes a job
     void setWorkerDelayMs(int ms) { if (lane) lane->delayMs = ms; } // tests: the worker sleeps after taking a job
-    static constexpr int kMaxOverruns = 3;     // waits longer than a quarter of the chunk's duration
+    long long jobsPosted() const { return nPosted; } // tests: chunks handed to the worker
+    static constexpr int kMaxOverruns = 3, kForgive = 64;
 
 private:
     struct Pending { int offset; uint8_t mask; };
@@ -91,6 +94,7 @@ private:
         std::atomic<int> state { 0 };
         std::atomic<bool> stop { false }, stalled { false };
         std::atomic<int> delayMs { 0 };
+        double workSec = 0;                    // the worker's render time for the last job (read after done)
         unsigned csr = 0;                      // the audio thread's floating-point control state (x86 MXCSR)
         // The audio thread's scheduling (POSIX), copied to the worker once known.
         std::atomic<bool> schedKnown { false };
@@ -99,7 +103,8 @@ private:
         std::thread th;                        // last: starts once everything above exists
     };
     bool parallel = true, degraded = false;
-    int overruns = 0;
+    int overruns = 0, goodRun = 0;
+    long long nPosted = 0;
     double hostSr = 48000.0;
     bool schedSent = false;
     std::unique_ptr<SnarePath> snare;

@@ -46,7 +46,7 @@ bool Engine::prepare(double sr, const Tuning& t, std::string* err)
     }
     hostSr = sr;
     degraded = false;
-    overruns = 0;
+    overruns = goodRun = 0;
     out.prepare(sr);
     queued = accents = 0;
     ready = true;
@@ -74,7 +74,17 @@ void Engine::process(float* main, float* const* own, int n)
         const int len = std::min(kChunk, n - c0);
         // Phase 1: the paths render the chunk at the host rate (each path's work and order as before the split), the
         // snare path on the worker while this thread renders the rest.
-        const bool par = parallelActive();
+        // Hand the snare path over only when both halves have work in this chunk: otherwise one thread would just
+        // wait for the other.
+        uint8_t hits = 0;
+        for (int q = 0; q < queued; ++q) {
+            const int at = std::min(queue[q].offset, n - 1);
+            if (at >= c0 && at < c0 + len) hits |= queue[q].mask;
+        }
+        const bool snareWork = !snare->sdcp.sleeping() || (hits & (HSD | HCP));
+        const bool mainWork = !bd.sleeping() || !metals.sleeping() || (hits & (HBD | HCH | HOH | HCY));
+        const bool par = parallelActive() && snareWork && mainWork;
+        const auto tPost = std::chrono::steady_clock::now();
         if (par) {
 #if !defined(_WIN32)
             if (!schedSent) {                  // hand the worker this (audio) thread's scheduling, once
@@ -91,6 +101,7 @@ void Engine::process(float* main, float* const* own, int n)
 #if defined(_M_X64) || defined(__x86_64__)
             lane->csr = _mm_getcsr();          // flush-to-zero etc.: the worker computes as this thread does
 #endif
+            ++nPosted;
             lane->q = queue.data();
             lane->nq = queued;
             lane->c0 = c0;
@@ -102,22 +113,32 @@ void Engine::process(float* main, float* const* own, int n)
             snare->render(queue.data(), queued, c0, len, n);
         }
         renderMain(c0, len, n);
+        const auto tMain = std::chrono::steady_clock::now();
         if (par) {
             int posted = 1;
             if (lane->state.compare_exchange_strong(posted, 2, std::memory_order_acq_rel)) {
                 snare->render(queue.data(), queued, c0, len, n); // the worker hasn't started it: do it here
             } else {
-                const auto t0 = std::chrono::steady_clock::now();
                 for (int spin = 0; lane->state.load(std::memory_order_acquire) != 3; ++spin) {
 #if defined(_M_X64) || defined(__x86_64__)
                     if (spin < 20000) { _mm_pause(); continue; }
 #endif
                     std::this_thread::yield();
                 }
-                // A worker that keeps running late (starved by the host's own threads) costs more than it gives:
-                // after kMaxOverruns waits over a quarter of the chunk's duration, one core until the next prepare().
-                const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                if (waited > 0.25 * len / hostSr && ++overruns >= kMaxOverruns) degraded = true;
+                // Late: the chunk took longer than one thread would have (this thread's work plus the worker's own
+                // render time), beyond a margin for the wake-up. A worker that keeps running late (starved by the
+                // host's own threads) costs more than it gives: one core until the next prepare().
+                const auto end = std::chrono::steady_clock::now();
+                const double wall = std::chrono::duration<double>(end - tPost).count();
+                const double mine = std::chrono::duration<double>(tMain - tPost).count();
+                const double margin = std::max(1e-4, 0.05 * len / hostSr);
+                if (wall > mine + lane->workSec + margin) {
+                    goodRun = 0;
+                    if (++overruns >= kMaxOverruns) degraded = true;
+                } else if (overruns > 0 && ++goodRun >= kForgive) {
+                    --overruns;
+                    goodRun = 0;
+                }
             }
             lane->state.store(0, std::memory_order_relaxed);
         }
@@ -183,7 +204,9 @@ void Engine::Lane::run()
         if (_mm_getcsr() != csr) _mm_setcsr(csr);
 #endif
         if (const int ms = delayMs.load(std::memory_order_relaxed)) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        const auto t0 = std::chrono::steady_clock::now();
         path->render(q, nq, c0, len, nBlock);
+        workSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         state.store(3, std::memory_order_release);
     }
 }
