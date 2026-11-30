@@ -1,6 +1,7 @@
 ![](docs/images/panel.png)
 
 # Def Box 110
+<a href="https://newvsts.com/plugins/rommix0-def-box-110/"><img src="https://newvsts.com/badge/rommix0-def-box-110.svg" width="240" height="64" alt="Listed on NewVSTs"></a>
 
 An analog-style rhythm machine for Windows and Linux, as a standalone app and a VST3 instrument. It is inspired by the **Boss DR-110 Dr. Rhythm Graphic** (1983). The six voices are circuit simulations of the original's voicing board, built from its service-manual schematics and tuned by ear against recordings of a real unit.
 
